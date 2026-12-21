@@ -92,6 +92,7 @@
   const iconsEl = $('#icons');
 
   function orbActions(d) {
+    if (d.hold) return `<span class="orb-act held">${ICON('i-pin')}${esc(d.hold === 'open' ? say('held_open', 'Held open') : say('held_unlocked', 'Held unlocked'))}</span>`;
     if (d.access) return `<span class="orb-act"><kbd>${esc(KEY.use)}</kbd>${esc(d.locked ? say('unlock', 'Unlock') : say('lock', 'Lock'))}</span>`;
     let h = '';
     if (d.keypad) h += `<span class="orb-act"><kbd>${esc(KEY.use)}</kbd>${esc(say('keypad', 'Keypad'))}</span>`;
@@ -119,14 +120,16 @@
       el.style.opacity = '1';
       el.style.zIndex = d.focus ? 10 : Math.round(100 - d.dist * 5);
       el.querySelector('.orb-in').style.setProperty('--s', clamp(1.16 - d.dist / 18, 0.74, 1.1).toFixed(3));
-      const key = `${d.locked}|${d.focus}|${d.access}|${d.keypad}|${d.pick}|${d.name}|${d.fixed}`;
+      const key = `${d.locked}|${d.focus}|${d.access}|${d.keypad}|${d.pick}|${d.name}|${d.fixed}|${d.hold}`;
       if (key !== o.key) {
         o.key = key;
         el.classList.toggle('open', !d.locked);
         el.classList.toggle('focus', !!d.focus);
         el.classList.toggle('fixed', !!d.fixed);
+        el.classList.toggle('held', !!d.hold);
         el.querySelector('.orb-name').textContent = d.name;
-        el.querySelector('.orb-state').textContent = d.locked ? say('locked', 'Locked') : say('unlocked', 'Unlocked');
+        el.querySelector('.orb-state').textContent = d.hold === 'open' ? say('held_open', 'Held open')
+          : d.hold ? say('held_unlocked', 'Held unlocked') : d.locked ? say('locked', 'Locked') : say('unlocked', 'Unlocked');
         el.querySelector('.orb-actions').innerHTML = orbActions(d);
       }
       el.querySelector('.orb-dist').textContent = d.focus ? '' : `${d.dist.toFixed(1)}m`;
@@ -465,11 +468,21 @@
           ${d.auto_lock ? `<span title="Auto-lock ${d.auto_lock}s" class="on">${ICON('i-clock')}</span>` : ''}
         </div>
         <div class="row-side">
-          <button class="lockswitch ${d.locked ? '' : 'open'}" data-switch="${d.id}"><span>${d.locked ? 'Locked' : 'Open'}</span><i>${LOCK()}</i></button>
+          <button class="holdbtn ${d.hold || ''}" data-hold="${d.id}" title="${HOLD_TIP[d.hold || 'off']}">${ICON('i-pin')}<span>${HOLD_LABEL[d.hold || 'off']}</span></button>
+          <button class="lockswitch ${d.locked ? '' : 'open'} ${d.hold ? 'held' : ''}" data-switch="${d.id}"><span>${d.hold ? 'Held' : d.locked ? 'Locked' : 'Open'}</span><i>${LOCK()}</i></button>
           <button class="row-edit" data-edit="${d.id}">${ICON('i-edit')}</button>
         </div>
       </div>`).join('');
   }
+
+  // The hold button steps through: normal, kept unlocked, kept open.
+  const HOLD_NEXT = { off: 'unlocked', unlocked: 'open', open: null };
+  const HOLD_LABEL = { off: 'Hold', unlocked: 'Kept unlocked', open: 'Kept open' };
+  const HOLD_TIP = {
+    off: 'Click to keep this door unlocked until you switch it off',
+    unlocked: 'Kept unlocked. Click to keep it open as well',
+    open: 'Kept open. Click to go back to normal',
+  };
 
   function renderGroups() {
     const groups = arr(ed.data.groups);
@@ -1152,6 +1165,8 @@
     setRange($('#dr-auto'), d.auto_lock || 0);
     setRange($('#dr-reach'), d.reach || 2);
     $('#dr-swing').checked = !!d.swing;
+    $('#dr-keep').checked = !!d.hold;
+    $('#dr-keep-open').checked = d.hold === 'open';
     $('#dr-hidden').checked = !!d.hidden;
     $('#dr-pick').checked = !!d.pick;
     $('#dr-alert').checked = !!d.alert;
@@ -1164,7 +1179,7 @@
 
   function paintDrawer() {
     const d = ed.draft;
-    const orbOpen = d.id ? d.locked === false : d.start_locked === false;
+    const orbOpen = $('#dr-keep').checked || (d.id ? d.locked === false : d.start_locked === false);
     const orb = $('#dr-orb');
     orb.classList.toggle('open', orbOpen);
     orb.innerHTML = LOCK(orbOpen);
@@ -1178,6 +1193,8 @@
     $('#dr-reach-v').textContent = (+$('#dr-reach').value).toFixed(1) + ' m';
     $('#dr-level').classList.toggle('off', !$('#dr-pick').checked);
     $('#dr-alert').closest('.toggle-row').style.opacity = $('#dr-pick').checked ? '' : '.4';
+    $('#dr-hold').classList.toggle('on', $('#dr-keep').checked);
+    $('#dr-hold').classList.toggle('wide', $('#dr-keep-open').checked);
     paintTokens();
   }
 
@@ -1281,6 +1298,7 @@
     d.auto_lock = +$('#dr-auto').value;
     d.reach = +$('#dr-reach').value;
     d.swing = $('#dr-swing').checked;
+    d.hold = $('#dr-keep-open').checked ? 'open' : $('#dr-keep').checked ? 'unlocked' : null;
     d.hidden = $('#dr-hidden').checked;
     d.pick = $('#dr-pick').checked;
     d.alert = $('#dr-alert').checked;
@@ -1295,7 +1313,7 @@
     const out = {
       id: d.id || undefined, name: d.name, group: d.group,
       parts: d.parts.map((p) => ({ hash: p.hash, x: +p.x, y: +p.y, z: +p.z })),
-      start_locked: d.start_locked, reach: d.reach, auto_lock: d.auto_lock, swing: d.swing, hidden: d.hidden,
+      start_locked: d.start_locked, reach: d.reach, auto_lock: d.auto_lock, swing: d.swing, hold: d.hold, hidden: d.hidden,
       pick: d.pick, pick_level: d.pick_level, alert: d.alert,
       access: {
         everyone: d.access.everyone, jobs: d.access.jobs, gangs: d.access.gangs, items: d.access.items,
@@ -1362,11 +1380,24 @@
     $('#door-list').addEventListener('click', (e) => {
       const go = e.target.closest('[data-go]');
       if (go) return setView(go.dataset.go);
+      const hb = e.target.closest('[data-hold]');
+      if (hb) {
+        const d = doorsList().find((x) => x.id === +hb.dataset.hold);
+        if (!d) return;
+        const next = HOLD_NEXT[d.hold || 'off'];
+        d.hold = next;
+        if (next) d.locked = false;
+        Sound.play(next ? 'unlock' : 'tick');
+        renderEditor();
+        post('editor', { action: 'hold', args: [d.id, next] });
+        return;
+      }
       const sw = e.target.closest('[data-switch]');
       if (sw) {
         const id = +sw.dataset.switch;
         const d = doorsList().find((x) => x.id === id);
         if (!d) return;
+        if (d.hold) { Sound.play('deny'); return toast('info', `${d.name} is ${d.hold === 'open' ? 'kept open' : 'kept unlocked'}. Switch the hold off first.`); }
         sw.classList.toggle('open', d.locked);
         sw.closest('.row').classList.toggle('open', d.locked);
         sw.querySelector('span').textContent = d.locked ? 'Open' : 'Locked';
@@ -1460,8 +1491,11 @@
       else return;
       paintTokens();
     });
-    ['#dr-everyone', '#dr-pick', '#dr-start', '#dr-swing', '#dr-hidden', '#dr-alert'].forEach((s) => $(s).addEventListener('change', () => {
+    ['#dr-everyone', '#dr-pick', '#dr-start', '#dr-swing', '#dr-hidden', '#dr-alert', '#dr-keep', '#dr-keep-open'].forEach((s) => $(s).addEventListener('change', () => {
       Sound.play($(s).checked ? 'beep' : 'tick');
+      // Open means unlocked too; not unlocked means not open either.
+      if (s === '#dr-keep-open' && $(s).checked) $('#dr-keep').checked = true;
+      if (s === '#dr-keep' && !$(s).checked) $('#dr-keep-open').checked = false;
       if (s === '#dr-start' && ed.draft) ed.draft.start_locked = $(s).checked;
       paintDrawer();
     }));
@@ -1622,7 +1656,7 @@
       access: Object.assign({ everyone: false, jobs: [], gangs: [], items: [], players: [], aces: [], passcode: null }, access), ...extra,
     });
     const data = {
-      policy: true, rules: 37, max_rules: 256, groups: ['bank', 'clinic', 'mrpd', 'studio'],
+      policy: true, rules: 37, max_rules: 256, groups: ['bank', 'clinic', 'diner', 'mrpd', 'studio'],
       online: [{ ref: 'online:1', name: 'Mara Quinn' }, { ref: 'online:2', name: 'Officer Vale' }, { ref: 'online:3', name: 'Sgt. Reyes' }],
       catalogue: { xel: true,
         jobs: [{ name: 'police', label: 'Police' }, { name: 'ambulance', label: 'EMS' }, { name: 'mechanic', label: 'Mechanic' }, { name: 'banker', label: 'Bank' }],
@@ -1637,7 +1671,8 @@
         D(6, 'Clinic Storage', 'clinic', false, { jobs: [job('ambulance', 0, true)], items: [{ name: 'keycard' }] }, { auto_lock: 10 }),
         D(7, 'Studio', 'studio', true, { players: [{ ref: 'p1', name: 'Mara Quinn' }], passcode: '0420' }),
         D(8, 'Back Lot Gate', 'mrpd', true, { jobs: [job('police', 0, false)], gangs: [] }, { swing: true }),
-        D(9, 'Garage Door', '', false, { everyone: true }),
+        D(9, 'Garage Door', '', false, { everyone: true }, { hold: 'open' }),
+        D(10, 'Diner Front', 'diner', false, { jobs: [job('mechanic', 0, false)] }, { hold: 'unlocked', auto_lock: 60 }),
       ],
     };
     const mode = DEMO;
@@ -1646,6 +1681,7 @@
       { id: 1, x: 0.36, y: 0.46, locked: true, name: 'Front Desk', focus: true, access: true, keypad: false, pick: false, dist: 1.2 },
       { id: 4, x: 0.62, y: 0.38, locked: true, name: 'Vault', focus: false, access: false, keypad: false, pick: true, dist: 5.1 },
       { id: 6, x: 0.78, y: 0.52, locked: false, name: 'Clinic Storage', focus: false, access: false, keypad: false, pick: false, dist: 6.8 },
+      { id: 9, x: 0.2, y: 0.6, locked: false, name: 'Garage Door', focus: false, access: true, keypad: false, pick: false, hold: 'open', dist: 4.2 },
     ] }, '*');
     setTimeout(() => {
       if (mode === 'icons' || mode === 'all' || mode === '1') {
@@ -1657,6 +1693,7 @@
         window.postMessage({ type: 'icons', list: [{ id: 4, x: 0.5, y: 0.45, locked: true, name: 'Vault', focus: true, access: false, keypad: true, pick: true, dist: 1.1 }] }, '*');
       }
       if (mode === 'editor' || mode === 'all' || mode === '1') window.postMessage({ type: 'editor', data, status: 'open' }, '*');
+      if (mode === 'hold') { icons(); window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => openDrawer(data.doors[8]), 300); }
       if (mode === 'drawer') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => openDrawer(data.doors[3]), 300); }
       if (mode === 'scan') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => { setView('scan'); doScan().then(() => { toggleSel('a4c09f11e0b2d377'); toggleSel('1b77e0c9d2aa0f45'); }); }, 300); }
       if (mode === 'groups' || mode === 'logs') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => setView(mode), 300); }

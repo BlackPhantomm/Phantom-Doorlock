@@ -48,6 +48,12 @@ through. People with access press E and it opens.
   always locked together
 - **Auto-lock** after a set time, **swing open** for gates and
   garage doors, **hidden** doors that work but show no icon
+- **Keep open or keep unlocked**: two switches in a door's
+  editor (or the Hold button in the door list, or `/doorhold`).
+  A held door stays that way until someone switches it off:
+  keys, keypads, auto-lock and group lockdowns leave it alone.
+  Saved, so it survives restarts. Good for shop fronts during
+  opening hours and gates on event nights
 - **Groups and lockdowns**: lock a whole building from the
   editor (hold to confirm), or `/doorgroup mrpd lock`. Anyone
   with access to every door in the group may do it
@@ -146,8 +152,16 @@ staff whose group has `command.doorlock`.
 /doorlock                    the editor (admins)
 /doorgroup <group> lock      lock every door in a group
 /doorgroup <group> unlock    unlock every door in a group
+/doorhold <door|group> open      keep a door (or group) wide open
+/doorhold <door|group> unlocked  keep it unlocked
+/doorhold <door|group> off       back to normal
 doorlock                     in the server console: list doors
 ```
+
+`<door>` is the door's number from the console list (`12` or
+`#12`). `/doorhold` works for editors, and for anyone with
+access to every door it covers, so a shop owner can open up in
+the morning without an admin.
 
 ## Config
 
@@ -168,28 +182,29 @@ alerts, the items Phantom Doorlock adds to XEL (`lockpick`,
   is a claim. The server makes it cost something: a ticket per
   try, a minimum time, a cooldown, the item, and an alert
 - A restart puts every door back in its "locked after a
-  restart" state
+  restart" state, except held doors, which stay held
 - The finder lists what FasterMP can see. The game's own traffic
   and pedestrians show up only once they are shared objects;
   aim mode still gives you their entity id
 - Copy buttons need the game's browser to allow copying. If it
   doesn't, select the text and press Ctrl+C
 - "Swing open" needs a FasterMP server with `SixM.SetDoorOpen`.
-  On older ones doors still lock and unlock, but don't hold open
+  On older ones doors still lock and unlock, but "swing open"
+  and "keep open" don't hold them open (keep unlocked still works)
 
 ## Honest status
 
-v1.2.0. The server side was tested against a real FasterMP server
+v1.3.0. The server side was tested against a real FasterMP server
 (the p11.202 release, build 197)
 with XEL and scripted players (access, passcodes, lockouts,
-auto-lock, groups, lockpicks, bad input, restarts, the entity
-finder's server side). The whole UI was driven in a browser,
+auto-lock, groups, lockpicks, bad input, restarts, held doors,
+the entity finder's server side). The whole UI was driven in a browser,
 moving windows included. Not yet checked in the game itself:
 the radar scan (`world.doors` is new in FasterMP), the entity
 finder's game side (objects, ATMs, pumps and aim mode), the icon
 positions over real doors, whether the game's browser keeps a
 moved window's place between sessions, and the lock holding from
-both players' sides. If anything is off, screenshot the console or F9
+both players' sides (held doors included). If anything is off, screenshot the console or F9
 and send it.
 
 ## Licence

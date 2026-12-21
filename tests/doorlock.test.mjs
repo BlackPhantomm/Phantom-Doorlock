@@ -265,6 +265,72 @@ await test('doors come back after a restart, in their start state', async () => 
   } finally { await s.remove(); }
 });
 
+await test('kept open or unlocked: nothing locks it until the hold is off', async () => {
+  const s = await server();
+  try {
+    const ann = await admin(s);
+    const bob = await person(s, 'Bob');
+    const carl = await person(s, 'Carl');
+    await s.run(`setjob ${bob.id} police 1`, /police/);
+    const saved = await save(ann, door({ hold: 'open', auto_lock: 2 }));
+    if (saved.status !== 'ok') throw new Error('save: ' + saved.text);
+    const d = saved.data.doors[0];
+    if (d.locked !== false || d.hold !== 'open') throw new Error('held door: ' + JSON.stringify(d));
+    const pub = (await bob.next(E + 'doors', (a) => a[0].length === 1, 8000, 0)).args[0][0];
+    if (pub.hold !== 'open' || pub.locked !== false) throw new Error('players see: ' + JSON.stringify(pub));
+    await bob.next(E + 'access', (a) => Array.isArray(a[0]) && a[0].includes(d.id), 8000, 0);
+
+    // A key, the editor's switch and a group lock all leave it alone.
+    let from = bob.events.length;
+    bob.emit(E + 'use', d.id);
+    const [k1, m1] = await result(bob, from);
+    if (k1 !== 'denied' || !/kept open/.test(m1)) throw new Error('key on a held door: ' + k1 + ' ' + m1);
+    from = ann.events.length;
+    ann.emit(E + 'editor', 'set', d.id, true);
+    const r = await ann.next(E + 'editor', (a) => a[1] === 'ok' || a[1] === 'error', 8000, from);
+    if (r.args[1] !== 'error' || r.args[0].doors[0].locked !== false) throw new Error('editor locked a held door');
+    from = bob.events.length;
+    bob.say('/doorgroup mrpd lock');
+    const [, m2] = await result(bob, from);
+    if (!/0 doors locked/.test(m2)) throw new Error('group lock: ' + m2);
+    await sleep(2600);
+    await s.run('doorlock', /#1 Front Desk \[mrpd\] held open/);
+
+    // Strangers can't switch it; someone with access can, and auto-lock counts again.
+    from = carl.events.length;
+    carl.say('/doorhold 1 off');
+    if ((await result(carl, from))[0] !== 'error') throw new Error('a stranger switched the hold');
+    from = bob.events.length;
+    bob.say('/doorhold mrpd off');
+    const [k3, m3] = await result(bob, from);
+    if (k3 !== 'ok' || !/normally/.test(m3)) throw new Error('hold off: ' + k3 + ' ' + m3);
+    await bob.next(E + 'state', (a) => a[0] === d.id && a[1] === true && a[2] === 'auto', 6000, from);
+
+    // Kept unlocked from the editor's quick switch, and still so after a restart.
+    from = ann.events.length;
+    ann.emit(E + 'editor', 'hold', d.id, 'unlocked');
+    const h = await ann.next(E + 'editor', (a) => a[1] === 'ok' || a[1] === 'error', 8000, from);
+    if (h.args[1] !== 'ok' || h.args[0].doors[0].hold !== 'unlocked' || h.args[0].doors[0].locked !== false) {
+      throw new Error('quick hold: ' + JSON.stringify(h.args));
+    }
+    await s.run('restart phantomdoorlock', /1 doors loaded/);
+    from = ann.events.length;
+    ann.emit(E + 'hello');
+    const list = (await ann.next(E + 'doors', (a) => a[0].length === 1, 8000, from)).args[0];
+    if (list[0].locked !== false || list[0].hold !== 'unlocked') throw new Error('after restart: ' + JSON.stringify(list[0]));
+    await s.run('doorlock', /#1 Front Desk \[mrpd\] held unlocked/);
+
+    from = ann.events.length;
+    ann.emit(E + 'editor', 'logs');
+    const logs = (await ann.next(E + 'logs', () => true, 8000, from)).args[0];
+    // Kept through the restart too.
+    for (const a of ['held open', 'hold off', 'held unlocked']) {
+      if (!Array.isArray(logs) || !logs.some((l) => l.action === a)) throw new Error('no "' + a + '" in the log: ' + JSON.stringify(logs.map((l) => l.action)));
+    }
+    if (s.errors().length) throw new Error(s.errors().join('\n'));
+  } finally { await s.remove(); }
+});
+
 await test('the entity finder: editors only, players in range, a short wait between scans', async () => {
   const s = await server();
   try {

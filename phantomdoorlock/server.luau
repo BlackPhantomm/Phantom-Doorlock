@@ -90,6 +90,7 @@ end
 -- door = {
 --   id, name, group, parts = {{hash, x, y, z}...}, pos = {x, y, z},
 --   start_locked, reach, auto_lock, swing, hidden,
+--   hold  ("open" or "unlocked": kept that way until switched off; nil: normal),
 --   pick, pick_level, alert,
 --   access = { everyone, jobs = {{name, grade, duty}}, gangs = {{name, grade}},
 --              items = {{name}}, players = {{ref, key, name}}, aces = {..}, passcode },
@@ -99,7 +100,6 @@ end
 local doors = store.get("doors") or {}
 local next_id = store.get("next_id") or 1
 local logs = store.get("logs") or {}
-local logs_dirty = false
 
 local by_id = {}
 local by_hash = {}
@@ -163,15 +163,24 @@ local function policy(fn, hash, value)
 end
 
 local function apply(d)
+    -- A held door is unlocked whatever happened before.
+    if d.hold then d.locked = false end
+    local open = d.hold == "open" or d.swing
     for _, part in ipairs(d.parts) do
         if d.locked then
             policy("SetDoorOpen", part.hash, nil)
             policy("SetDoorLocked", part.hash, true)
         else
             policy("SetDoorLocked", part.hash, false)
-            policy("SetDoorOpen", part.hash, d.swing and 1 or nil)
+            policy("SetDoorOpen", part.hash, open and 1 or nil)
         end
     end
+end
+
+-- "open", "unlocked" or nil from anything a player or the console sent.
+local function hold_mode(v)
+    if v == "open" or v == "unlocked" then return v end
+    return nil
 end
 
 local function release(d)
@@ -279,6 +288,7 @@ local function public(d)
         pos = d.pos, parts = parts, locked = d.locked == true,
         reach = d.reach or 2, hidden = d.hidden == true,
         pick = d.pick == true, keypad = d.access and d.access.passcode ~= nil,
+        hold = d.hold,
     }
 end
 
@@ -357,15 +367,12 @@ local function add_log(source, d, action, how)
     })
     local max = int(cfg.log_size, 10, 5000) or 300
     while #logs > max do table.remove(logs) end
-    logs_dirty = true
+    -- Saved at once (store.set only queues the write): on a restart the
+    -- new copy of this script reads the store before the old one stops,
+    -- so a save left for later is lost.
+    local ok, err = pcall(store.set, "logs", logs)
+    if not ok then log_console("Couldn't save the log: " .. tostring(err)) end
 end
-
-set_interval(10000, function()
-    if logs_dirty then
-        logs_dirty = false
-        pcall(store.set, "logs", logs)
-    end
-end)
 
 ----------------------------------------------------------------------
 -- Locking
@@ -374,9 +381,11 @@ end)
 local relock_at = {}
 
 local function set_locked(d, locked, source, how)
+    -- Nothing locks a held door: switch the hold off first.
+    if locked and d.hold then return false end
     d.locked = locked
     apply(d)
-    if not locked and (d.auto_lock or 0) > 0 then
+    if not locked and (d.auto_lock or 0) > 0 and not d.hold then
         relock_at[d.id] = now() + d.auto_lock
     else
         relock_at[d.id] = nil
@@ -388,6 +397,12 @@ local function set_locked(d, locked, source, how)
         log_console(policy_error)
         policy_error = nil
     end
+    return true
+end
+
+-- What a player who tried to lock a held door reads.
+local function held_text(d)
+    return say(d.hold == "open" and "held_open_by" or "held_unlocked_by", d.name)
 end
 
 set_interval(1000, function()
@@ -441,6 +456,10 @@ net.on(EVENT .. "use", function(source, id)
         result(source, "error", say("no_access"), d.id)
         return
     end
+    if d.hold then
+        result(source, "denied", held_text(d), d.id)
+        return
+    end
     set_locked(d, not d.locked, source, "key")
     result(source, d.locked and "locked" or "unlocked",
         (d.locked and say("locked") or say("unlocked")) .. " · " .. d.name, d.id)
@@ -475,6 +494,10 @@ net.on(EVENT .. "code", function(source, id, code)
         return
     end
     wrong[key] = nil
+    if d.hold then
+        result(source, "denied", held_text(d), d.id)
+        return
+    end
     set_locked(d, not d.locked, source, "code")
     result(source, d.locked and "locked" or "unlocked",
         (d.locked and say("locked") or say("unlocked")) .. " · " .. d.name, d.id)
@@ -581,6 +604,7 @@ local function editor_door(d)
     copy.start_locked = d.start_locked == true
     copy.auto_lock = d.auto_lock or 0
     copy.swing = d.swing == true
+    copy.hold = d.hold
     copy.pick_level = d.pick_level or "normal"
     copy.alert = d.alert == true
     copy.made_by = d.made_by
@@ -748,6 +772,7 @@ local function clean_door(source, data)
         reach = num(data.reach, 1, 6) or 2,
         auto_lock = int(data.auto_lock, 0, 3600) or 0,
         swing = data.swing == true,
+        hold = hold_mode(data.hold),
         hidden = data.hidden == true,
         pick = data.pick == true,
         pick_level = level,
@@ -772,6 +797,7 @@ end
 function editor_actions.save(source, data)
     local d, why = clean_door(source, data)
     if not d then return editor_reply(source, false, why) end
+    local was_hold = d.id and by_id[d.id] and by_id[d.id].hold or nil
     if d.id then
         local old = by_id[d.id]
         -- Doors no longer in the entry go back to the game.
@@ -797,6 +823,14 @@ function editor_actions.save(source, data)
     save_doors()
     apply(d)
     add_log(source, d, "saved", "editor")
+    if d.hold ~= was_hold then
+        add_log(source, d, d.hold and ("held " .. d.hold) or "hold off", "editor")
+        if d.hold then relock_at[d.id] = nil end
+        -- Off again: auto-lock starts counting from now.
+        if not d.hold and not d.locked and (d.auto_lock or 0) > 0 then
+            relock_at[d.id] = now() + d.auto_lock
+        end
+    end
     push_all()
     if policy_error then
         local e = policy_error
@@ -804,6 +838,40 @@ function editor_actions.save(source, data)
         return editor_reply(source, false, e)
     end
     editor_reply(source, true, say("saved"))
+end
+
+-- Keep a door open or unlocked (or stop), right now, saved.
+local function set_hold(d, mode, source, how)
+    if d.hold == mode then return false end
+    d.hold = mode
+    if mode then
+        relock_at[d.id] = nil
+    elseif not d.locked and (d.auto_lock or 0) > 0 then
+        relock_at[d.id] = now() + d.auto_lock
+    end
+    apply(d)
+    save_doors()
+    add_log(source, d, mode and ("held " .. mode) or "hold off", how)
+    net.emit(-1, EVENT .. "state", d.id, d.locked, how)
+    return true
+end
+
+local function hold_text(mode, name)
+    return say(mode == "open" and "now_held_open" or mode == "unlocked" and "now_held_unlocked" or "hold_off", name)
+end
+
+function editor_actions.hold(source, id, mode)
+    local d = by_id[int(id, 1) or -1]
+    if not d then return editor_reply(source, false, say("no_door")) end
+    if mode ~= nil and not hold_mode(mode) then return end
+    set_hold(d, hold_mode(mode), source, "editor")
+    push_doors(-1)
+    if policy_error then
+        local e = policy_error
+        policy_error = nil
+        return editor_reply(source, false, e)
+    end
+    editor_reply(source, true, hold_text(d.hold, d.name))
 end
 
 function editor_actions.delete(source, id)
@@ -828,6 +896,7 @@ function editor_actions.set(source, id, locked)
     local d = by_id[int(id, 1) or -1]
     if not d then return editor_reply(source, false, say("no_door")) end
     if type(locked) ~= "boolean" then return end
+    if locked and d.hold then return editor_reply(source, false, held_text(d)) end
     set_locked(d, locked, source, "editor")
     editor_reply(source, true, (locked and say("locked") or say("unlocked")) .. " · " .. d.name)
 end
@@ -835,7 +904,7 @@ end
 local function set_group(source, group, locked)
     local n = 0
     for _, d in ipairs(doors) do
-        if d.group == group and d.locked ~= locked then
+        if d.group == group and d.locked ~= locked and not (locked and d.hold) then
             set_locked(d, locked, source, "group")
             n += 1
         end
@@ -939,7 +1008,8 @@ register_command("doorlock", function(source, args)
         log_console(#doors .. " doors, " .. rule_count() .. "/" .. MAX_RULES .. " door rules in use.")
         for _, d in ipairs(doors) do
             log_console(string.format("#%d %s [%s] %s", d.id, d.name,
-                d.group ~= "" and d.group or "-", d.locked and "locked" or "unlocked"))
+                d.group ~= "" and d.group or "-",
+                d.hold and ("held " .. d.hold) or d.locked and "locked" or "unlocked"))
         end
         return
     end
@@ -980,6 +1050,57 @@ register_command("doorgroup", function(source, args)
 end, {
     help = "Lock or unlock every door in a group",
     usage = "/doorgroup <group> lock|unlock",
+})
+
+-- Keep doors open or unlocked until switched off: one door by its
+-- number (#12 in the console list) or a whole group. Editors, or
+-- anyone with access to every door it covers (a shop owner at opening
+-- time).
+register_command("doorhold", function(source, args)
+    local what = args and args[1] and tostring(args[1]) or ""
+    local way = args and args[2] and tostring(args[2]):lower()
+    if way ~= "open" and way ~= "unlocked" and way ~= "off" then
+        result(source, "error", say("hold_usage"))
+        return
+    end
+    local mode = hold_mode(way)
+    local list = {}
+    local id = int(what:match("^#?(%d+)$"), 1)
+    if id then
+        list[1] = by_id[id]
+    else
+        local group = word(what, 32)
+        for _, d in ipairs(doors) do
+            if group and d.group == group then list[#list + 1] = d end
+        end
+    end
+    if #list == 0 then
+        result(source, "error", say("no_door"))
+        return
+    end
+    if not is_editor(source) then
+        for _, d in ipairs(list) do
+            if not has_access(source, d) then
+                result(source, "error", say("no_access"))
+                return
+            end
+        end
+    end
+    local n = 0
+    for _, d in ipairs(list) do
+        if set_hold(d, mode, source, "command") then n += 1 end
+    end
+    push_doors(-1)
+    if policy_error then
+        result(source, "error", policy_error)
+        policy_error = nil
+        return
+    end
+    local name = #list == 1 and list[1].name or say("hold_doors", n)
+    result(source, mode and "unlocked" or "ok", hold_text(mode, name))
+end, {
+    help = "Keep doors open or unlocked until switched off",
+    usage = "/doorhold <door number or group> open|unlocked|off",
 })
 
 ----------------------------------------------------------------------
@@ -1036,7 +1157,7 @@ end)
 on("resource_started", function()
     reindex()
     for _, d in ipairs(doors) do
-        d.locked = d.start_locked ~= false
+        d.locked = d.start_locked ~= false and not d.hold
         apply(d)
     end
     if #doors > 0 and policy_error then
@@ -1045,10 +1166,6 @@ on("resource_started", function()
     policy_error = nil
     log_console(#doors .. " doors loaded. /doorlock in the game to add more.")
     push_all()
-end)
-
-on("resource_stopping", function()
-    if logs_dirty then pcall(store.set, "logs", logs) end
 end)
 
 reindex()

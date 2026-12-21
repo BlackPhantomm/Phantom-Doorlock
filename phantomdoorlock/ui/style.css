@@ -91,6 +91,8 @@ kbd {
   background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); font-weight: 700; font-size: 12.5px;
 }
 .orb-act.dim { color: var(--muted); padding-left: 11px; }
+.orb-act.held { color: var(--mint); gap: 6px; padding-left: 9px; }
+.orb-act.held svg { width: 13px; height: 13px; }
 .orb-act.pick kbd { background: linear-gradient(180deg, #fff6e3, #ffd58b); box-shadow: 0 2px 0 #c99a3d, 0 0 12px rgba(255,194,92,.35); }
 .orb-row { display: flex; align-items: center; }
 .orb-dist { font: 600 10px var(--mono); color: var(--faint); margin-left: 8px; letter-spacing: .05em; }
@@ -352,6 +354,18 @@ kbd {
 .row-icons { display: flex; gap: 6px; color: var(--faint); }
 .row-icons svg { width: 17px; height: 17px; }
 .row-icons .on { color: var(--amber); }
+.holdbtn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 999px; font: 700 10.5px var(--font);
+  letter-spacing: .1em; text-transform: uppercase; color: var(--faint); background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px var(--line);
+  cursor: pointer; transition: .3s var(--ease); white-space: nowrap; }
+.holdbtn svg { width: 14px; height: 14px; }
+.holdbtn:hover { color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+.holdbtn.unlocked { color: var(--mint); background: rgba(62,240,181,.08); box-shadow: inset 0 0 0 1px rgba(62,240,181,.35); }
+.holdbtn.open { color: #04130e; background: linear-gradient(90deg, var(--mint-deep), var(--mint)); box-shadow: 0 0 18px -4px var(--mint-glow); }
+.lockswitch.held { opacity: .55; }
+.hold-card { padding: 4px 14px; margin-bottom: 12px; border-radius: 15px; background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px var(--line); transition: .35s var(--ease); }
+.hold-card.on { background: rgba(62,240,181,.05); box-shadow: inset 0 0 0 1px rgba(62,240,181,.3); }
+.hold-card.wide { box-shadow: inset 0 0 0 1px rgba(62,240,181,.5), 0 0 24px -10px var(--mint-glow); }
+.hold-card .toggle-row + .toggle-row { border-top: 1px solid var(--line); }
 .row-side { display: flex; align-items: center; gap: 10px; }
 .row-edit { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; color: var(--muted); background: rgba(255,255,255,.04); transition: .2s; }
 .row-edit:hover { color: var(--mint); background: rgba(62,240,181,.1); }

@@ -514,6 +514,7 @@ local function push_icons()
                 id = focus.id, x = 0.5, y = 0.74, fixed = true,
                 locked = focus.locked, name = focus.name, focus = true,
                 access = mine[focus.id] == true, keypad = focus.keypad, pick = focus.pick,
+                hold = focus.hold,
                 dist = math.floor(n * 10) / 10,
             }
         end
@@ -541,7 +542,7 @@ local function push_icons()
                             y = math.floor(sy * 10000) / 10000,
                             locked = d.locked, name = d.name,
                             focus = focus == d, access = mine[d.id] == true,
-                            keypad = d.keypad, pick = d.pick,
+                            keypad = d.keypad, pick = d.pick, hold = d.hold,
                             dist = math.floor(n.dist * 10) / 10,
                         }
                     end
@@ -553,7 +554,7 @@ local function push_icons()
     local parts = {}
     for _, s in ipairs(shown) do
         parts[#parts + 1] = s.id .. ":" .. s.x .. ":" .. s.y .. ":" .. tostring(s.locked)
-            .. ":" .. tostring(s.focus) .. ":" .. tostring(s.access)
+            .. ":" .. tostring(s.focus) .. ":" .. tostring(s.access) .. ":" .. tostring(s.hold)
     end
     local key = table.concat(parts, "|")
     if key == last_icons then return end
@@ -566,7 +567,10 @@ end
 ----------------------------------------------------------------------
 
 local function use_door(d)
-    if mine[d.id] then
+    if d.hold then
+        local key = d.hold == "open" and "held_open_by" or "held_unlocked_by"
+        page({ type = "toast", kind = "info", text = string.format(say(key), d.name) })
+    elseif mine[d.id] then
         net.emit(EVENT .. "use", d.id)
     elseif d.keypad then
         modal = "keypad"
