@@ -83,6 +83,19 @@ From the real page, with demo data. In the game, the game is behind it.
   `doorprobe`, and paste the id (or the whole line) into the box
   under the radar
 
+### On today's FasterMP release (p11.202, build 197)
+
+Locks, access, keypads, lockpicks, groups, auto-lock, the log
+and the editor all work. A few parts wait for functions that
+release doesn't have yet, and fill in by themselves once it does:
+
+| Part | Needs | On p11.202 |
+|---|---|---|
+| Lock icons on the doors | `world.project` | One prompt low in the middle of the screen for the door you stand at |
+| Radar door scan | `world.doors` | Type or paste the id from `doorprobe` |
+| Map objects in the finder | `world.parts` | Not listed. Cars, people, players and ATMs are |
+| Aim mode | `world.raycast` | Picks from what the scan found, by where your camera looks |
+
 ## The entity finder
 
 Open `/doorlock` and go to **Entity finder**. **Scan everything**
@@ -99,7 +112,9 @@ lists what's around you, up to 50 m:
 **Aim at it** reads what your camera points at (`world.raycast`):
 the entity's id when you look at a car, person or object, and the
 point and distance otherwise. Press E to take it, Backspace to go
-back. Doors and objects at that point are added too.
+back. Doors and objects at that point are added too. On a build
+without `world.raycast` it picks, from what the scan found, the
+thing nearest the line your camera looks along.
 
 Only editors (the same people who can open `/doorlock`) can scan,
 and once a second at most.
@@ -164,7 +179,8 @@ alerts, the items Phantom Doorlock adds to XEL (`lockpick`,
 
 ## Honest status
 
-v1.1.1. The server side was tested against a real FasterMP server
+v1.2.0. The server side was tested against a real FasterMP server
+(the p11.202 release, build 197)
 with XEL and scripted players (access, passcodes, lockouts,
 auto-lock, groups, lockpicks, bad input, restarts, the entity
 finder's server side). The whole UI was driven in a browser,

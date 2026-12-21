@@ -119,11 +119,12 @@
       el.style.opacity = '1';
       el.style.zIndex = d.focus ? 10 : Math.round(100 - d.dist * 5);
       el.querySelector('.orb-in').style.setProperty('--s', clamp(1.16 - d.dist / 18, 0.74, 1.1).toFixed(3));
-      const key = `${d.locked}|${d.focus}|${d.access}|${d.keypad}|${d.pick}|${d.name}`;
+      const key = `${d.locked}|${d.focus}|${d.access}|${d.keypad}|${d.pick}|${d.name}|${d.fixed}`;
       if (key !== o.key) {
         o.key = key;
         el.classList.toggle('open', !d.locked);
         el.classList.toggle('focus', !!d.focus);
+        el.classList.toggle('fixed', !!d.fixed);
         el.querySelector('.orb-name').textContent = d.name;
         el.querySelector('.orb-state').textContent = d.locked ? say('locked', 'Locked') : say('unlocked', 'Unlocked');
         el.querySelector('.orb-actions').innerHTML = orbActions(d);
@@ -163,7 +164,13 @@
     if (!text) return;
     kind = TOAST_IC[kind] ? kind : 'info';
     const box = $('#toasts');
+    // The same message again: drop the old copy, so pressing a button three
+    // times doesn't stack three of them.
+    for (const old of Array.from(box.children)) {
+      if (old.dataset.text === kind + '|' + text) old.remove();
+    }
     const el = document.createElement('div');
+    el.dataset.text = kind + '|' + text;
     el.className = `toast ${kind}`;
     el.style.setProperty('--ms', ms + 'ms');
     el.innerHTML = `<div class="toast-ic">${TOAST_IC[kind]()}</div><div><div class="toast-k">${TOAST_K[kind]}</div><div class="toast-t">${esc(text)}</div></div>`;
@@ -737,8 +744,9 @@
       return;
     }
     const notes = [];
-    if (fd.notes.doors === 'old') notes.push('This FasterMP build can’t list doors.');
-    if (fd.notes.objects === 'old') notes.push('This FasterMP build can’t list map objects.');
+    if (fd.notes.doors === 'old' || fd.notes.objects === 'old') {
+      notes.push(`Your FasterMP can’t list ${fd.notes.doors === 'old' && fd.notes.objects === 'old' ? 'doors or map objects' : fd.notes.doors === 'old' ? 'doors' : 'map objects'} yet. They show up here once it can. Cars, people and players work now.`);
+    }
     if (fd.notes.objects_total > 300 && (fd.cat === 'all' || fd.cat === 'object')) notes.push(`Showing the nearest 300 of ${fd.notes.objects_total} objects.`);
     if (fd.serverNote === 'nopos') notes.push('The server doesn’t know where you are yet, so no cars or players.');
     box.innerHTML = shown.slice(0, LIST_MOST).map((it, i) => {
@@ -879,7 +887,33 @@
     toast('info', `${n} thing${n === 1 ? '' : 's'} found.`, 1800);
   }
 
-  // Aim mode
+  // Aim mode. With world.raycast the game says what the camera hits. Without
+  // it (older builds) we take the scanned thing nearest the line the camera
+  // looks along: about 4 degrees either side, or a metre close up.
+  function aimPick(cam) {
+    if (!cam) return null;
+    const h = (cam.heading || 0) * Math.PI / 180, p = (cam.pitch || 0) * Math.PI / 180;
+    const dir = { x: -Math.sin(h) * Math.cos(p), y: Math.cos(h) * Math.cos(p), z: Math.sin(p) };
+    let best = null, bestScore = Infinity;
+    for (const it of fdItems()) {
+      if (it.cat === 'hit' || it.you || typeof it.x !== 'number') continue;
+      const v = { x: it.x - cam.x, y: it.y - cam.y, z: (it.z || 0) + (it.cat === 'player' || it.cat === 'ped' ? 0.9 : 0.5) - cam.z };
+      const t = v.x * dir.x + v.y * dir.y + v.z * dir.z;
+      if (t < 0.5 || t > 120) continue;
+      const off = Math.hypot(v.x - dir.x * t, v.y - dir.y * t, v.z - dir.z * t);
+      if (off > Math.max(1.0, t * 0.07)) continue;
+      const score = off / t + t * 0.0005;
+      if (score < bestScore) { bestScore = score; best = Object.assign({}, it, { distance: Math.hypot(v.x, v.y, v.z) }); }
+    }
+    return best;
+  }
+  function pickRows(it) {
+    if (!it) return `<span>Looking at</span><code>nothing the scan found</code>`;
+    const id = it.cat === 'player' ? `#${it.id} ${it.name || ''}` : it.cat === 'door' ? it.id : it.model || it.id;
+    return `<span>Kind</span><code class="hot">${esc((CATS[it.cat] || [it.cat])[0].replace(/s$/, ''))}</code>
+      <span>${it.cat === 'door' ? 'Door id' : it.cat === 'player' ? 'Player' : 'Model'}</span><code>${esc(id)}</code>
+      <span>Distance</span><code>${typeof it.distance === 'number' ? it.distance.toFixed(1) + ' m' : '—'}</code>`;
+  }
   function aimRows(hit) {
     if (!hit) return `<span>Looking at</span><code>nothing in ${'120'} m</code>`;
     return `<span>Entity</span><code class="${hit.entity ? 'hot' : ''}">${esc(hit.entity || 'none (ground, building)')}</code>
@@ -887,11 +921,15 @@
       <span>Distance</span><code>${typeof hit.distance === 'number' ? hit.distance.toFixed(1) + ' m' : '—'}</code>`;
   }
   async function aimStart() {
+    // Without world.raycast, aim picks from what a scan found: scan first.
+    if (!fd.scanned) await findScan();
     const res = await post('aim', { on: true });
     if (!res || !res.ok) {
       Sound.play('deny');
-      return toast('error', res && res.reason === 'old' ? 'This FasterMP build can’t aim yet (it needs camera.get and world.raycast).' : 'Aim mode didn’t start.', 4600);
+      return toast('error', res && res.reason === 'old' ? 'This FasterMP build can’t read the camera, so aim mode can’t start. Use Scan everything.' : 'Aim mode didn’t start.', 4600);
     }
+    fd.aimMode = res.mode || 'ray';
+    $('#aim').classList.toggle('camera', fd.aimMode === 'camera');
     $('#aim-key').textContent = String(res.key || KEY.use || 'E').toUpperCase();
     $('#aim-rows').innerHTML = aimRows(null);
     $('#aim-title').textContent = 'Look at anything';
@@ -900,8 +938,15 @@
     $('#editor').classList.add('aside');
     Sound.play('open');
   }
-  function onAim(hit) {
+  function onAim(hit, cam) {
     if ($('#aim').hidden) return;
+    if (fd.aimMode === 'camera') {
+      const it = aimPick(cam);
+      $('#aim').classList.toggle('locked', !!it);
+      $('#aim-title').textContent = it ? `${fdTitle(it)} in sight` : 'Look at something the scan found';
+      $('#aim-rows').innerHTML = pickRows(it);
+      return;
+    }
     $('#aim').classList.toggle('locked', !!(hit && hit.entity));
     $('#aim-title').textContent = hit && hit.entity ? 'Entity in sight' : hit ? 'A surface' : 'Look at anything';
     $('#aim-rows').innerHTML = aimRows(hit || null);
@@ -909,6 +954,17 @@
   function onAimTake(m) {
     $('#aim').hidden = true;
     $('#editor').classList.remove('aside');
+    if (!m.cancelled && !m.hit && fd.aimMode === 'camera') {
+      const it = aimPick(m.cam);
+      if (!it) return toast('info', 'Nothing the scan found is there. Scan again closer, or look straight at it.', 3200);
+      fd.sel = keyOf(it);
+      if (fd.cat !== 'all' && fd.cat !== it.cat) fd.cat = 'all';
+      setView('finder', true);
+      renderFinder();
+      markFinder();
+      Sound.play('pin');
+      return;
+    }
     if (m.cancelled || !m.hit) { if (!m.cancelled) toast('info', 'Nothing there to take.', 2000); return; }
     const hit = Object.assign({ cat: 'hit', id: m.hit.entity || `${m.hit.x},${m.hit.y}` }, m.hit);
     fd.hits = [hit].concat(fd.hits.filter((h) => keyOf(h) !== keyOf(hit))).slice(0, 5);
@@ -1485,7 +1541,7 @@
           break;
         case 'logs': ed.logs = arr(m.rows); renderLogs(); break;
         case 'found': onFound(m); break;
-        case 'aim': onAim(m.hit); break;
+        case 'aim': onAim(m.hit, m.cam); break;
         case 'aim_take': onAimTake(m); break;
         case 'close': closeAll(false); break;
       }
@@ -1528,7 +1584,7 @@
         { cat: 'pump', id: '0x5e19c7a03b2d48f6', model: '0x5e19c7a03b2d48f6', kind: 'car', x: 91.2, y: 198.4, z: 30, distance: 8.95 },
       ].concat(objs) };
     }
-    if (name === 'aim') return { ok: true, key: 'E' };
+    if (name === 'aim') return { ok: true, key: 'E', mode: DEMO === 'aimcam' ? 'camera' : 'ray' };
     if (name === 'scan') return { ok: true, doors: [
       { hash: '6812ab5a722ab8ad', x: 101.2, y: 201.6, z: 30, distance: 2.04, locked: false, closed: true },
       { hash: '6812ab5a722ab8ae', x: 102.6, y: 201.3, z: 30, distance: 2.9, locked: false, closed: true },
@@ -1614,6 +1670,14 @@
       if (mode === 'aim') {
         window.postMessage({ type: 'editor', data, status: 'open' }, '*');
         setTimeout(() => { setView('finder'); aimStart().then(() => window.postMessage({ type: 'aim', hit: { x: 112.418, y: 206.093, z: 31.27, distance: 13.6, entity: '0000000000000000a3f19c2e7b5d0481' } }, '*')); }, 300);
+      }
+      if (mode === 'aimcam') {
+        window.postMessage({ type: 'editor', data, status: 'open' }, '*');
+        // Standing at 100,200 looking at the parked car at 92.4,205.1 (heading ~56°, slightly down).
+        setTimeout(() => { setView('finder'); aimStart().then(() => setTimeout(() => window.postMessage({ type: 'aim', hit: false, cam: { x: 100, y: 200, z: 31.6, heading: 56.1, pitch: -6.5 } }, '*'), 500)); }, 300);
+      }
+      if (mode === 'fixed') {
+        window.postMessage({ type: 'icons', list: [{ id: 1, x: 0.5, y: 0.74, fixed: true, locked: true, name: 'Front Desk', focus: true, access: true, keypad: false, pick: false, dist: 1.2 }] }, '*');
       }
       if (mode === 'moved') {
         Move.pos.editor = { x: 120, y: 40 }; Move.apply('editor');

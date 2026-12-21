@@ -16,6 +16,7 @@ local editor_open = false
 local scan_marks = {}        -- label ids set for scanned doors
 local aiming = false         -- the finder's aim mode: editor hidden, camera free
 local aim_hit = nil          -- what the camera points at now
+local aim_cam = nil          -- where the camera is and looks
 local AIM_RANGE = 120        -- metres the aim ray reaches
 local PART_MOST = 300        -- map objects the finder sends the page, nearest first
 local last_icons = ""
@@ -101,6 +102,7 @@ end
 local function close_modal()
     aiming = false
     aim_hit = nil
+    aim_cam = nil
     modal = nil
     editor_open = false
     clear_scan()
@@ -343,10 +345,20 @@ end)
 
 -- Aim mode: the editor steps aside, the player looks at anything and
 -- presses the use key to take it.
-local function camera_ray()
-    if not (camera and camera.get and world and world.raycast) then return nil end
+local function camera_now()
+    if not (camera and camera.get) then return nil end
     local ok, cam = pcall(camera.get)
-    if not ok or type(cam) ~= "table" or not cam.x then return nil end
+    if not ok or type(cam) ~= "table" then return nil end
+    local pos = point(cam.x, cam.y, cam.z)
+    if not pos then return nil end
+    return {
+        x = round(pos.x, 0.001), y = round(pos.y, 0.001), z = round(pos.z, 0.001),
+        heading = round(tonumber(cam.heading) or 0, 0.01), pitch = round(tonumber(cam.pitch) or 0, 0.01),
+    }
+end
+
+local function camera_ray(cam)
+    if not (cam and world and world.raycast) then return nil end
     local h = math.rad(tonumber(cam.heading) or 0)
     local pitch = math.rad(tonumber(cam.pitch) or 0)
     -- Heading 0 looks north (+y) and 90 west (-x); pitch up is positive.
@@ -403,19 +415,24 @@ on_page("aim", function(data)
         take_focus()
         return { ok = true }
     end
-    if not (camera and camera.get and world and world.raycast) then
+    -- camera.get is enough: without world.raycast the page picks, from
+    -- what the scan found, the thing nearest the line you look along.
+    if not (camera and camera.get) then
         return { ok = false, reason = "old" }
     end
     aiming = true
     aim_hit = nil
+    aim_cam = nil
     release_focus()
-    return { ok = true, key = string.upper(conf.use_key or "e") }
+    return { ok = true, key = string.upper(conf.use_key or "e"),
+        mode = (world and world.raycast) and "ray" or "camera" }
 end)
 
 set_interval(80, function()
     if not aiming then return end
-    aim_hit = camera_ray()
-    page({ type = "aim", hit = aim_hit or false })
+    aim_cam = camera_now()
+    aim_hit = camera_ray(aim_cam)
+    page({ type = "aim", hit = aim_hit or false, cam = aim_cam or false })
 end)
 
 local function aim_tick()
@@ -424,7 +441,7 @@ local function aim_tick()
         local hit = aim_hit
         aiming = false
         take_focus()
-        page({ type = "aim_take", hit = hit or false, near = hit and at_hit(hit) or {} })
+        page({ type = "aim_take", hit = hit or false, cam = aim_cam or false, near = hit and at_hit(hit) or {} })
     elseif pressed("backspace") or pad("b") then
         aiming = false
         take_focus()
@@ -485,7 +502,22 @@ end
 
 local function push_icons()
     local shown = {}
-    if not overlay_busy() and world and world.project and #nearby > 0 then
+    -- Builds without world.project can't place icons on doors: show the
+    -- door you stand at as a prompt low in the middle of the screen.
+    if not (world and world.project) then
+        if focus and not focus.hidden and not overlay_busy() then
+            local n = 0
+            for _, near in ipairs(nearby) do
+                if near.door == focus then n = near.dist end
+            end
+            shown[1] = {
+                id = focus.id, x = 0.5, y = 0.74, fixed = true,
+                locked = focus.locked, name = focus.name, focus = true,
+                access = mine[focus.id] == true, keypad = focus.keypad, pick = focus.pick,
+                dist = math.floor(n * 10) / 10,
+            }
+        end
+    elseif not overlay_busy() and #nearby > 0 then
         local flat = {}
         for _, n in ipairs(nearby) do
             local d = n.door

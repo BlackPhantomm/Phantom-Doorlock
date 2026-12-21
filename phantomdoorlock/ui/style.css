@@ -725,3 +725,8 @@ input[type=range]:active::-webkit-slider-thumb { box-shadow: 0 0 0 7px rgba(62,2
 .fd-head { margin-bottom: 10px; }
 .grip { color: var(--muted); }
 .pick-head .grip { right: auto; left: calc(50% + 90px); top: 2px; }
+/* Builds that can't place icons on doors: one prompt, low in the middle */
+.orb.fixed .orb-in { transform: translate(-50%, -24px) scale(var(--s, 1)); transform-origin: 50% 24px; }
+.orb.fixed .tether { display: none; }
+.aim-note { display: none; margin-top: 10px; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+#aim.camera .aim-note { display: block; }
