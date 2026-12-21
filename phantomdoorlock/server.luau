@@ -1,0 +1,988 @@
+-- Phantom Doorlock server: who may lock and unlock which door.
+-- Created by BlckPhantom
+--
+-- The server decides everything here. A player's game only says
+-- "I pressed E at door 12" and the server checks the door exists,
+-- that they stand at it, and that they have access, then sets the
+-- lock with FasterMP's door policy (SixM.SetDoorLocked), which every
+-- game obeys. A door entry can hold up to 4 game doors (double
+-- doors, gates) that always lock together.
+--
+-- Access: everyone, server admins, permissions.txt aces, chosen
+-- players, and with XEL running: jobs (with a lowest grade and
+-- optionally on duty only), gangs and items (keycards). Passcodes
+-- and lockpicks are other ways in for people without access.
+--
+-- Player keys are kept on the server only: clients, the editor
+-- included, only ever see names and opaque refs.
+
+local cfg = Config or {}
+local T = cfg.text or {}
+local PICK = cfg.lockpick or {}
+
+local MAX_RULES = 256       -- FasterMP's limit of door rules per server
+local MAX_PARTS = 4         -- game doors in one entry
+local EVENT = "phantomdoorlock:"
+
+local function say(key, ...)
+    local s = T[key] or key
+    if select("#", ...) > 0 then
+        return string.format(s, ...)
+    end
+    return s
+end
+
+local function log_console(text)
+    print("[phantomdoorlock] " .. text)
+end
+
+local function epoch()
+    local ok, t = pcall(os.time)
+    if ok and type(t) == "number" then return math.floor(t) end
+    return 0
+end
+
+local function int(v, lo, hi)
+    local n = tonumber(v)
+    if not n or n ~= n or n % 1 ~= 0 then return nil end
+    if (lo and n < lo) or (hi and n > hi) then return nil end
+    return n
+end
+
+local function num(v, lo, hi)
+    local n = tonumber(v)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return nil end
+    if (lo and n < lo) or (hi and n > hi) then return nil end
+    return n
+end
+
+-- Trimmed text of at most `max` bytes, or nil when empty.
+local function text(v, max)
+    if type(v) ~= "string" then return nil end
+    local s = v:gsub("[%c]", ""):match("^%s*(.-)%s*$")
+    if s == "" then return nil end
+    return s:sub(1, max)
+end
+
+-- Names of jobs, gangs, items, aces and groups: plain words.
+local function word(v, max)
+    local s = text(v, max or 48)
+    if not s or not s:match("^[%w_%.%-]+$") then return nil end
+    return s
+end
+
+local function dist(a, b)
+    local dx, dy, dz = a.x - b.x, a.y - b.y, (a.z or 0) - (b.z or 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function xyz(p)
+    if type(p) ~= "table" then return nil end
+    local x, y, z = num(p.x or p[1]), num(p.y or p[2]), num(p.z or p[3])
+    if not x or not y or not z then return nil end
+    return { x = x, y = y, z = z }
+end
+
+----------------------------------------------------------------------
+-- Stored doors
+----------------------------------------------------------------------
+
+-- door = {
+--   id, name, group, parts = {{hash, x, y, z}...}, pos = {x, y, z},
+--   start_locked, reach, auto_lock, swing, hidden,
+--   pick, pick_level, alert,
+--   access = { everyone, jobs = {{name, grade, duty}}, gangs = {{name, grade}},
+--              items = {{name}}, players = {{ref, key, name}}, aces = {..}, passcode },
+--   made_by, made_at,
+--   locked  (live, not saved: a restart puts start_locked back)
+-- }
+local doors = store.get("doors") or {}
+local next_id = store.get("next_id") or 1
+local logs = store.get("logs") or {}
+local logs_dirty = false
+
+local by_id = {}
+local by_hash = {}
+
+local function reindex()
+    table.clear(by_id)
+    table.clear(by_hash)
+    for _, d in ipairs(doors) do
+        by_id[d.id] = d
+        for _, part in ipairs(d.parts) do by_hash[part.hash] = d.id end
+    end
+end
+
+local function save_doors()
+    local list = {}
+    for _, d in ipairs(doors) do
+        local copy = table.clone(d)
+        copy.locked = nil
+        list[#list + 1] = copy
+    end
+    local ok, err = pcall(store.set, "doors", list)
+    if not ok then log_console("Couldn't save doors: " .. tostring(err)) end
+    pcall(store.set, "next_id", next_id)
+end
+
+local function rule_count(except_id)
+    local n = 0
+    for _, d in ipairs(doors) do
+        if d.id ~= except_id then n += #d.parts end
+    end
+    return n
+end
+
+----------------------------------------------------------------------
+-- The game's door policy
+----------------------------------------------------------------------
+
+local policy_error = nil
+
+local function policy(fn, hash, value)
+    if not (SixM and SixM[fn]) then
+        -- Builds before SetDoorOpen still lock and unlock; they just can't
+        -- hold a door open, so "swing" does nothing there.
+        if fn == "SetDoorOpen" then
+            return true
+        end
+        policy_error = say("old_build")
+        return false
+    end
+    local ok, err = pcall(SixM[fn], hash, value)
+    if not ok then
+        local e = tostring(err)
+        if e:find("empty_world") then
+            policy_error = say("not_empty_world")
+        else
+            policy_error = e
+        end
+        return false
+    end
+    return true
+end
+
+local function apply(d)
+    for _, part in ipairs(d.parts) do
+        if d.locked then
+            policy("SetDoorOpen", part.hash, nil)
+            policy("SetDoorLocked", part.hash, true)
+        else
+            policy("SetDoorLocked", part.hash, false)
+            policy("SetDoorOpen", part.hash, d.swing and 1 or nil)
+        end
+    end
+end
+
+local function release(d)
+    for _, part in ipairs(d.parts) do
+        policy("SetDoorOpen", part.hash, nil)
+        policy("SetDoorLocked", part.hash, nil)
+    end
+end
+
+----------------------------------------------------------------------
+-- XEL (optional)
+----------------------------------------------------------------------
+
+local function xel()
+    if XEL and XEL.isReady then return XEL end
+    return nil
+end
+
+local function xel_player(source)
+    local x = xel()
+    return x and x.getPlayer(source) or nil
+end
+
+----------------------------------------------------------------------
+-- Who may do what
+----------------------------------------------------------------------
+
+local function ace(source, object)
+    if not (permission and permission.allowed) then return false end
+    local ok, yes = pcall(permission.allowed, source, object)
+    return ok and yes == true
+end
+
+local function is_editor(source)
+    if source == 0 then return true end
+    if is_admin(source) then return true end
+    if cfg.admin_ace and ace(source, cfg.admin_ace) then return true end
+    local p = xel_player(source)
+    if p and cfg.xel_admin_permission then
+        local ok, yes = pcall(p.can, p, cfg.xel_admin_permission)
+        if ok and yes then return true end
+    end
+    return false
+end
+
+local function has_access(source, d)
+    local a = d.access or {}
+    if a.everyone then return true end
+    if cfg.admins_open_all ~= false and is_admin(source) then return true end
+    local rec = player(source)
+    if rec and rec.key then
+        for _, e in ipairs(a.players or {}) do
+            if e.key == rec.key then return true end
+        end
+    end
+    for _, object in ipairs(a.aces or {}) do
+        if ace(source, object) then return true end
+    end
+    local p = xel_player(source)
+    if p then
+        for _, j in ipairs(a.jobs or {}) do
+            if p.job and p.job.name == j.name
+                and (p.job.grade and p.job.grade.level or 0) >= (j.grade or 0)
+                and (not j.duty or p.job.onDuty) then
+                return true
+            end
+        end
+        for _, g in ipairs(a.gangs or {}) do
+            if p.gang and p.gang.name == g.name
+                and (p.gang.grade and p.gang.grade.level or 0) >= (g.grade or 0) then
+                return true
+            end
+        end
+        for _, it in ipairs(a.items or {}) do
+            if p.items and (p.items[it.name] or 0) > 0 then return true end
+        end
+    end
+    return false
+end
+
+-- Whether they stand at the door. A little slack for the time their
+-- position takes to reach the server.
+local function near(source, d, extra)
+    local rec = player(source)
+    if not rec or not rec.pos then return false end
+    local reach = (d.reach or 2) + (extra or 1.5)
+    for _, part in ipairs(d.parts) do
+        if dist(rec.pos, part) <= reach then return true end
+    end
+    return dist(rec.pos, d.pos) <= reach
+end
+
+----------------------------------------------------------------------
+-- What clients get
+----------------------------------------------------------------------
+
+-- Everyone: no access lists, no passcodes, no keys.
+local function public(d)
+    local parts = {}
+    for i, part in ipairs(d.parts) do
+        parts[i] = { x = part.x, y = part.y, z = part.z }
+    end
+    return {
+        id = d.id, name = d.name, group = d.group or "",
+        pos = d.pos, parts = parts, locked = d.locked == true,
+        reach = d.reach or 2, hidden = d.hidden == true,
+        pick = d.pick == true, keypad = d.access and d.access.passcode ~= nil,
+    }
+end
+
+local function public_list()
+    local list = {}
+    for _, d in ipairs(doors) do list[#list + 1] = public(d) end
+    return list
+end
+
+local function client_config()
+    return {
+        use_key = cfg.use_key or "e",
+        pick_key = cfg.pick_key or "g",
+        icon_range = num(cfg.icon_range, 2, 30) or 8,
+        default_reach = num(cfg.default_reach, 1, 6) or 2,
+        text = T,
+    }
+end
+
+local function result(source, kind, message, door_id)
+    if source == 0 then
+        log_console(message)
+        return
+    end
+    net.emit(source, EVENT .. "result", kind, message, door_id)
+end
+
+local sent_access = {}
+
+local function push_access(source)
+    local rec = player(source)
+    if not rec then return end
+    local mine, sig = {}, {}
+    for _, d in ipairs(doors) do
+        if has_access(source, d) then
+            mine[#mine + 1] = d.id
+            sig[#sig + 1] = tostring(d.id)
+        end
+    end
+    local key = table.concat(sig, ",")
+    if sent_access[source] == key then return end
+    sent_access[source] = key
+    net.emit(source, EVENT .. "access", mine)
+end
+
+local function push_access_all()
+    for _, p in ipairs(players() or {}) do push_access(p.id) end
+end
+
+local function push_doors(target)
+    net.emit(target, EVENT .. "doors", public_list())
+end
+
+local function push_all()
+    push_doors(-1)
+    table.clear(sent_access)
+    push_access_all()
+end
+
+----------------------------------------------------------------------
+-- Log
+----------------------------------------------------------------------
+
+local function name_of(source)
+    if source == 0 then return "Console" end
+    local p = xel_player(source)
+    if p and p.fullname then return p.fullname end
+    local rec = player(source)
+    return rec and rec.name or ("#" .. tostring(source))
+end
+
+local function add_log(source, d, action, how)
+    table.insert(logs, 1, {
+        t = epoch(), door = d and d.name or "", id = d and d.id or 0,
+        who = name_of(source), action = action, how = how,
+    })
+    local max = int(cfg.log_size, 10, 5000) or 300
+    while #logs > max do table.remove(logs) end
+    logs_dirty = true
+end
+
+set_interval(10000, function()
+    if logs_dirty then
+        logs_dirty = false
+        pcall(store.set, "logs", logs)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Locking
+----------------------------------------------------------------------
+
+local relock_at = {}
+
+local function set_locked(d, locked, source, how)
+    d.locked = locked
+    apply(d)
+    if not locked and (d.auto_lock or 0) > 0 then
+        relock_at[d.id] = now() + d.auto_lock
+    else
+        relock_at[d.id] = nil
+    end
+    net.emit(-1, EVENT .. "state", d.id, locked, how)
+    add_log(source, d, locked and "locked" or "unlocked", how)
+    if policy_error then
+        result(source, "error", policy_error, d.id)
+        log_console(policy_error)
+        policy_error = nil
+    end
+end
+
+set_interval(1000, function()
+    local t = now()
+    for id, at in pairs(relock_at) do
+        if t >= at then
+            relock_at[id] = nil
+            local d = by_id[id]
+            if d and not d.locked then set_locked(d, true, 0, "auto") end
+        end
+    end
+end)
+
+----------------------------------------------------------------------
+-- Player actions
+----------------------------------------------------------------------
+
+if net.limit then
+    pcall(net.limit, EVENT .. "use", 8, 4000)
+    pcall(net.limit, EVENT .. "code", 6, 5000)
+    pcall(net.limit, EVENT .. "pick_start", 3, 5000)
+    pcall(net.limit, EVENT .. "pick_done", 3, 5000)
+    pcall(net.limit, EVENT .. "hello", 4, 10000)
+    pcall(net.limit, EVENT .. "editor", 60, 10000)
+end
+
+local function door_for(source, id, reach_check)
+    local d = by_id[int(id, 1) or -1]
+    if not d then
+        result(source, "error", say("no_door"))
+        return nil
+    end
+    if reach_check and not near(source, d) then
+        result(source, "error", say("too_far"), d.id)
+        return nil
+    end
+    return d
+end
+
+net.on(EVENT .. "hello", function(source)
+    net.emit(source, EVENT .. "config", client_config())
+    push_doors(source)
+    sent_access[source] = nil
+    push_access(source)
+end)
+
+net.on(EVENT .. "use", function(source, id)
+    local d = door_for(source, id, true)
+    if not d then return end
+    if not has_access(source, d) then
+        result(source, "error", say("no_access"), d.id)
+        return
+    end
+    set_locked(d, not d.locked, source, "key")
+    result(source, d.locked and "locked" or "unlocked",
+        (d.locked and say("locked") or say("unlocked")) .. " · " .. d.name, d.id)
+end)
+
+-- Passcodes. Wrong tries count per player and door.
+local wrong = {}
+
+net.on(EVENT .. "code", function(source, id, code)
+    local d = door_for(source, id, true)
+    if not d then return end
+    local pass = d.access and d.access.passcode
+    if not pass then return end
+    local key = source .. ":" .. d.id
+    local w = wrong[key]
+    if w and w.till and now() < w.till then
+        result(source, "denied", say("code_lockout", math.ceil(w.till - now())), d.id)
+        return
+    end
+    if type(code) ~= "string" or code ~= pass then
+        w = w or { n = 0 }
+        w.n += 1
+        w.till = nil
+        local tries = int(cfg.passcode_tries, 1, 50) or 5
+        if w.n >= tries then
+            w.n = 0
+            w.till = now() + (int(cfg.passcode_lockout, 1, 3600) or 60)
+            add_log(source, d, "code locked out", "code")
+        end
+        wrong[key] = w
+        result(source, "denied", say("wrong_code"), d.id)
+        return
+    end
+    wrong[key] = nil
+    set_locked(d, not d.locked, source, "code")
+    result(source, d.locked and "locked" or "unlocked",
+        (d.locked and say("locked") or say("unlocked")) .. " · " .. d.name, d.id)
+end)
+
+-- Lockpicks. The game sends whether its minigame was won: that is a
+-- claim, so the server holds a ticket per try, wants it to take as
+-- long as a person needs, keeps a cooldown, and (with XEL) wants the
+-- item in their pockets before and after.
+local picks = {}
+local pick_wait = {}
+
+local function difficulty(level)
+    local table_ = PICK.difficulty or {}
+    return table_[level] or table_.normal or { pins = 4, zone = 34 }
+end
+
+local function alert(d)
+    local x = xel()
+    if not x or not d.alert then return end
+    for _, job in ipairs(PICK.alert_jobs or {}) do
+        for _, p in ipairs(x.getPlayersByJob(job, true)) do
+            if p.source then
+                net.emit(p.source, EVENT .. "alert",
+                    string.format(PICK.alert_text or "Lockpick at %s", d.name), d.pos)
+            end
+        end
+    end
+end
+
+net.on(EVENT .. "pick_start", function(source, id)
+    local d = door_for(source, id, true)
+    if not d then return end
+    if not d.pick or not d.locked then return end
+    local key = source .. ":" .. d.id
+    if pick_wait[key] and now() < pick_wait[key] then
+        result(source, "denied", say("pick_cooldown"), d.id)
+        return
+    end
+    local item = PICK.item
+    local p = xel_player(source)
+    if item and p and not p:hasItem(item) then
+        local label = (XEL.shared.items[item] or {}).label or item
+        result(source, "denied", say("need_item", label), d.id)
+        return
+    end
+    local level = d.pick_level or "normal"
+    local diff = difficulty(level)
+    local token = string.format("%x%x", math.random(0, 0xFFFFFF), math.random(0, 0xFFFFFF))
+    picks[source] = { door = d.id, token = token, at = now(), pins = diff.pins }
+    pick_wait[key] = now() + (num(PICK.cooldown, 0, 3600) or 20)
+    net.emit(source, EVENT .. "pick_go", d.id, token, { pins = diff.pins, zone = diff.zone })
+    alert(d)
+    add_log(source, d, "lockpick started", "pick")
+end)
+
+net.on(EVENT .. "pick_done", function(source, token, won)
+    local t = picks[source]
+    picks[source] = nil
+    if not t or t.token ~= token then return end
+    local d = by_id[t.door]
+    if not d then return end
+    local took = now() - t.at
+    -- Each pin needs a look and a press: faster than this isn't a person.
+    if took < t.pins * 0.45 or took > 180 then won = false end
+    if won == true and near(source, d, 3) then
+        if d.locked then set_locked(d, false, source, "pick") end
+        result(source, "unlocked", say("pick_done"), d.id)
+        return
+    end
+    local item = PICK.item
+    local p = xel_player(source)
+    if item and p and math.random() < (num(PICK.break_chance, 0, 1) or 0) then
+        XEL.thread(function()
+            if p:removeItem(item, 1) then
+                result(source, "denied", say("pick_broke"), d.id)
+            end
+        end)
+        return
+    end
+    result(source, "denied", say("pick_failed"), d.id)
+end)
+
+----------------------------------------------------------------------
+-- Editor
+----------------------------------------------------------------------
+
+local function ref()
+    return string.format("p%x%x", math.random(0, 0xFFFFFF), math.random(0, 0xFFFF))
+end
+
+-- Players by ref, from every door, for saves that keep them.
+local function known_players()
+    local out = {}
+    for _, d in ipairs(doors) do
+        for _, e in ipairs(d.access and d.access.players or {}) do out[e.ref] = e end
+    end
+    return out
+end
+
+-- The editor sees everything but player keys.
+local function editor_door(d)
+    local copy = public(d)
+    copy.start_locked = d.start_locked == true
+    copy.auto_lock = d.auto_lock or 0
+    copy.swing = d.swing == true
+    copy.pick_level = d.pick_level or "normal"
+    copy.alert = d.alert == true
+    copy.made_by = d.made_by
+    copy.made_at = d.made_at
+    for i, part in ipairs(d.parts) do copy.parts[i].hash = part.hash end
+    local a = d.access or {}
+    local people = {}
+    for _, e in ipairs(a.players or {}) do people[#people + 1] = { ref = e.ref, name = e.name } end
+    copy.access = {
+        everyone = a.everyone == true,
+        jobs = a.jobs or {}, gangs = a.gangs or {}, items = a.items or {},
+        aces = a.aces or {}, passcode = a.passcode, players = people,
+    }
+    return copy
+end
+
+local function catalogue()
+    local out = { jobs = {}, gangs = {}, items = {}, xel = false }
+    local x = xel()
+    if not x then return out end
+    out.xel = true
+    for name, j in pairs(x.shared.jobs or {}) do
+        local grades = {}
+        for level, g in pairs(j.grades or {}) do
+            grades[#grades + 1] = { level = tonumber(level) or level, label = g.label or g.name }
+        end
+        table.sort(grades, function(a, b) return (tonumber(a.level) or 0) < (tonumber(b.level) or 0) end)
+        out.jobs[#out.jobs + 1] = { name = name, label = j.label or name, grades = grades }
+    end
+    for name, g in pairs(x.shared.gangs or {}) do
+        local grades = {}
+        for level, gr in pairs(g.grades or {}) do
+            grades[#grades + 1] = { level = tonumber(level) or level, label = gr.label or gr.name }
+        end
+        table.sort(grades, function(a, b) return (tonumber(a.level) or 0) < (tonumber(b.level) or 0) end)
+        out.gangs[#out.gangs + 1] = { name = name, label = g.label or name, grades = grades }
+    end
+    for name, it in pairs(x.shared.items or {}) do
+        out.items[#out.items + 1] = { name = name, label = it.label or name }
+    end
+    local by_label = function(a, b) return tostring(a.label) < tostring(b.label) end
+    table.sort(out.jobs, by_label)
+    table.sort(out.gangs, by_label)
+    table.sort(out.items, by_label)
+    return out
+end
+
+local function editor_payload()
+    local list = {}
+    for _, d in ipairs(doors) do list[#list + 1] = editor_door(d) end
+    local online = {}
+    for _, p in ipairs(players() or {}) do
+        online[#online + 1] = { ref = "online:" .. p.id, name = name_of(p.id) }
+    end
+    local groups, seen = {}, {}
+    for _, d in ipairs(doors) do
+        if d.group and d.group ~= "" and not seen[d.group] then
+            seen[d.group] = true
+            groups[#groups + 1] = d.group
+        end
+    end
+    table.sort(groups)
+    return {
+        doors = list, online = online, groups = groups, catalogue = catalogue(),
+        rules = rule_count(), max_rules = MAX_RULES, levels = { "easy", "normal", "hard" },
+        policy = (SixM and SixM.SetDoorLocked) and true or false,
+    }
+end
+
+local function list_of(v, max, fn)
+    local out = {}
+    if type(v) ~= "table" then return out end
+    for _, e in ipairs(v) do
+        if #out >= max then break end
+        local clean = fn(e)
+        if clean then out[#out + 1] = clean end
+    end
+    return out
+end
+
+-- Everything the editor sends is checked here; nothing is trusted.
+local function clean_door(source, data)
+    if type(data) ~= "table" then return nil, "Bad door." end
+    local old = data.id and by_id[int(data.id, 1) or -1] or nil
+    if data.id and not old then return nil, say("no_door") end
+    local name = text(data.name, 48)
+    if not name then return nil, "Give the door a name." end
+
+    local parts, seen = {}, {}
+    for _, p in ipairs(type(data.parts) == "table" and data.parts or {}) do
+        local hash = type(p) == "table" and type(p.hash) == "string" and p.hash:lower() or nil
+        local at = xyz(p)
+        if not hash or not hash:match("^%x+$") or #hash ~= 16 then
+            return nil, "A door id is 16 hex digits."
+        end
+        if not at then return nil, "A door is missing its position." end
+        if seen[hash] then return nil, "The same door is in the list twice." end
+        seen[hash] = true
+        local owner = by_hash[hash]
+        if owner and (not old or owner ~= old.id) then
+            return nil, "Door " .. hash .. " is already part of \"" .. by_id[owner].name .. "\"."
+        end
+        parts[#parts + 1] = { hash = hash, x = at.x, y = at.y, z = at.z }
+        if #parts > MAX_PARTS then return nil, "At most " .. MAX_PARTS .. " doors in one entry." end
+    end
+    if #parts == 0 then return nil, "Pick at least one door." end
+    if rule_count(old and old.id) + #parts > MAX_RULES then
+        return nil, "This server already has " .. MAX_RULES .. " doors, FasterMP's limit."
+    end
+
+    local pos = { x = 0, y = 0, z = 0 }
+    for _, p in ipairs(parts) do
+        pos.x += p.x / #parts
+        pos.y += p.y / #parts
+        pos.z += p.z / #parts
+    end
+
+    local a = type(data.access) == "table" and data.access or {}
+    local known = known_players()
+    local access = {
+        everyone = a.everyone == true,
+        jobs = list_of(a.jobs, 24, function(j)
+            local n = type(j) == "table" and word(j.name, 32)
+            return n and { name = n, grade = int(j.grade, 0, 99) or 0, duty = j.duty == true } or nil
+        end),
+        gangs = list_of(a.gangs, 24, function(g)
+            local n = type(g) == "table" and word(g.name, 32)
+            return n and { name = n, grade = int(g.grade, 0, 99) or 0 } or nil
+        end),
+        items = list_of(a.items, 12, function(it)
+            local n = type(it) == "table" and word(it.name, 48)
+            return n and { name = n } or nil
+        end),
+        aces = list_of(a.aces, 12, function(s) return word(s, 64) end),
+        players = list_of(a.players, 64, function(e)
+            if type(e) ~= "table" or type(e.ref) ~= "string" then return nil end
+            local online = int(e.ref:match("^online:(%d+)$"), 1)
+            if online then
+                local rec = player(online)
+                if not rec or not rec.key then return nil end
+                return { ref = ref(), key = rec.key, name = name_of(online) }
+            end
+            local was = known[e.ref]
+            return was and { ref = was.ref, key = was.key, name = was.name } or nil
+        end),
+    }
+    if data.access and a.passcode ~= nil and a.passcode ~= "" then
+        local code = tostring(a.passcode)
+        if not code:match("^%d+$") or #code < 3 or #code > 8 then
+            return nil, "A passcode is 3 to 8 digits."
+        end
+        access.passcode = code
+    end
+
+    local level = data.pick_level
+    if level ~= "easy" and level ~= "hard" then level = "normal" end
+
+    return {
+        id = old and old.id or nil,
+        name = name,
+        group = word(data.group, 32) or "",
+        parts = parts,
+        pos = pos,
+        start_locked = data.start_locked ~= false,
+        reach = num(data.reach, 1, 6) or 2,
+        auto_lock = int(data.auto_lock, 0, 3600) or 0,
+        swing = data.swing == true,
+        hidden = data.hidden == true,
+        pick = data.pick == true,
+        pick_level = level,
+        alert = data.alert == true,
+        access = access,
+        made_by = old and old.made_by or name_of(source),
+        made_at = old and old.made_at or epoch(),
+        locked = old and old.locked,
+    }
+end
+
+local function editor_reply(source, ok, message)
+    net.emit(source, EVENT .. "editor", editor_payload(), ok and "ok" or "error", message)
+end
+
+local editor_actions = {}
+
+function editor_actions.open(source)
+    net.emit(source, EVENT .. "editor", editor_payload(), "open")
+end
+
+function editor_actions.save(source, data)
+    local d, why = clean_door(source, data)
+    if not d then return editor_reply(source, false, why) end
+    if d.id then
+        local old = by_id[d.id]
+        -- Doors no longer in the entry go back to the game.
+        local keep = {}
+        for _, part in ipairs(d.parts) do keep[part.hash] = true end
+        for _, part in ipairs(old.parts) do
+            if not keep[part.hash] then
+                policy("SetDoorOpen", part.hash, nil)
+                policy("SetDoorLocked", part.hash, nil)
+            end
+        end
+        for i, existing in ipairs(doors) do
+            if existing.id == d.id then doors[i] = d end
+        end
+        if d.locked == nil then d.locked = d.start_locked end
+    else
+        d.id = next_id
+        next_id += 1
+        d.locked = d.start_locked
+        doors[#doors + 1] = d
+    end
+    reindex()
+    save_doors()
+    apply(d)
+    add_log(source, d, "saved", "editor")
+    push_all()
+    if policy_error then
+        local e = policy_error
+        policy_error = nil
+        return editor_reply(source, false, e)
+    end
+    editor_reply(source, true, say("saved"))
+end
+
+function editor_actions.delete(source, id)
+    local d = by_id[int(id, 1) or -1]
+    if not d then return editor_reply(source, false, say("no_door")) end
+    release(d)
+    for i, existing in ipairs(doors) do
+        if existing.id == d.id then
+            table.remove(doors, i)
+            break
+        end
+    end
+    relock_at[d.id] = nil
+    reindex()
+    save_doors()
+    add_log(source, d, "deleted", "editor")
+    push_all()
+    editor_reply(source, true, say("deleted"))
+end
+
+function editor_actions.set(source, id, locked)
+    local d = by_id[int(id, 1) or -1]
+    if not d then return editor_reply(source, false, say("no_door")) end
+    if type(locked) ~= "boolean" then return end
+    set_locked(d, locked, source, "editor")
+    editor_reply(source, true, (locked and say("locked") or say("unlocked")) .. " · " .. d.name)
+end
+
+local function set_group(source, group, locked)
+    local n = 0
+    for _, d in ipairs(doors) do
+        if d.group == group and d.locked ~= locked then
+            set_locked(d, locked, source, "group")
+            n += 1
+        end
+    end
+    return n
+end
+
+function editor_actions.group(source, group, locked)
+    group = word(group, 32)
+    if not group or type(locked) ~= "boolean" then return end
+    local n = set_group(source, group, locked)
+    editor_reply(source, true, say(locked and "group_locked" or "group_unlocked", group, n))
+end
+
+function editor_actions.logs(source)
+    local out = {}
+    for i = 1, math.min(#logs, 200) do out[i] = logs[i] end
+    net.emit(source, EVENT .. "logs", out)
+end
+
+net.on(EVENT .. "editor", function(source, action, ...)
+    if not is_editor(source) then
+        result(source, "error", say("no_admin"))
+        return
+    end
+    local fn = type(action) == "string" and editor_actions[action]
+    if fn then fn(source, ...) end
+end)
+
+----------------------------------------------------------------------
+-- Commands
+----------------------------------------------------------------------
+
+register_command("doorlock", function(source, args)
+    if source == 0 then
+        log_console(#doors .. " doors, " .. rule_count() .. "/" .. MAX_RULES .. " door rules in use.")
+        for _, d in ipairs(doors) do
+            log_console(string.format("#%d %s [%s] %s", d.id, d.name,
+                d.group ~= "" and d.group or "-", d.locked and "locked" or "unlocked"))
+        end
+        return
+    end
+    if not is_editor(source) then
+        result(source, "error", say("no_admin"))
+        return
+    end
+    net.emit(source, EVENT .. "editor", editor_payload(), "open")
+end, { help = "Open the door editor (admins)" })
+
+-- Lock or unlock a whole group: editors, or anyone with access to
+-- every door in it (a cop locking down their own station).
+register_command("doorgroup", function(source, args)
+    local group = word(args and args[1], 32)
+    local way = args and args[2] and tostring(args[2]):lower()
+    if not group or (way ~= "lock" and way ~= "unlock") then
+        result(source, "error", "Usage: /doorgroup <group> lock|unlock")
+        return
+    end
+    local any, allowed = false, is_editor(source)
+    for _, d in ipairs(doors) do
+        if d.group == group then
+            any = true
+            if not allowed and not has_access(source, d) then
+                result(source, "error", say("no_access"))
+                return
+            end
+        end
+    end
+    if not any then
+        result(source, "error", "No doors in group " .. group .. ".")
+        return
+    end
+    local locked = way == "lock"
+    local n = set_group(source, group, locked)
+    result(source, locked and "locked" or "unlocked",
+        say(locked and "group_locked" or "group_unlocked", group, n))
+end, {
+    help = "Lock or unlock every door in a group",
+    usage = "/doorgroup <group> lock|unlock",
+})
+
+----------------------------------------------------------------------
+-- XEL hooks
+----------------------------------------------------------------------
+
+if XEL then
+    for _, it in ipairs(cfg.items or {}) do
+        if type(it) == "table" and word(it.name) then
+            XEL.registerItem(it.name, {
+                label = it.label or it.name, weight = it.weight or 50,
+                description = it.description,
+            })
+        end
+    end
+    XEL.on("ready", function() push_access_all() end)
+    XEL.on("playerLoaded", function(p)
+        if p.source then
+            sent_access[p.source] = nil
+            push_access(p.source)
+        end
+    end)
+    XEL.on("playerUpdated", function(p, key)
+        if p.source and (key == "job" or key == "gang" or key == "items" or key == "group") then
+            push_access(p.source)
+        end
+    end)
+    XEL.on("jobChanged", function(p) if p.source then push_access(p.source) end end)
+    XEL.on("gangChanged", function(p) if p.source then push_access(p.source) end end)
+end
+
+----------------------------------------------------------------------
+-- Start, players coming and going
+----------------------------------------------------------------------
+
+-- Aces and items can change without an event: check now and then.
+set_interval(15000, push_access_all)
+
+on("player_left", function(p)
+    local id = p and p.id
+    if not id then return end
+    sent_access[id] = nil
+    picks[id] = nil
+    local prefix = id .. ":"
+    for key in pairs(wrong) do
+        if key:sub(1, #prefix) == prefix then wrong[key] = nil end
+    end
+    for key in pairs(pick_wait) do
+        if key:sub(1, #prefix) == prefix then pick_wait[key] = nil end
+    end
+end)
+
+on("resource_started", function()
+    reindex()
+    for _, d in ipairs(doors) do
+        d.locked = d.start_locked ~= false
+        apply(d)
+    end
+    if #doors > 0 and policy_error then
+        log_console(policy_error)
+    end
+    policy_error = nil
+    log_console(#doors .. " doors loaded. /doorlock in the game to add more.")
+    push_all()
+end)
+
+on("resource_stopping", function()
+    if logs_dirty then pcall(store.set, "logs", logs) end
+end)
+
+reindex()

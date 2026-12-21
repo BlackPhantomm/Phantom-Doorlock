@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="sixm-nui-persistent" content="true">
+<title>Phantom Doorlock</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Shared SVG pieces -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="g-mint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b6ffe6"/>
+      <stop offset=".55" stop-color="#3ef0b5"/>
+      <stop offset="1" stop-color="#0fb889"/>
+    </linearGradient>
+    <linearGradient id="g-rose" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffc3cf"/>
+      <stop offset=".55" stop-color="#ff5d7d"/>
+      <stop offset="1" stop-color="#d12c54"/>
+    </linearGradient>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <path class="shackle" d="M7.5 10.5V8a4.5 4.5 0 0 1 9 0v2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="3" fill="currentColor"/>
+      <circle cx="12" cy="15" r="1.6" fill="#0a0e12"/>
+      <path d="M12 15.6v2" stroke="#0a0e12" stroke-width="1.6" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-lock-open" viewBox="0 0 24 24">
+      <path d="M7.5 10.5V8a4.5 4.5 0 0 1 9 0v2.5" transform="translate(0 -1.6) rotate(32 16.5 10.5)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="3" fill="currentColor"/>
+      <circle cx="12" cy="15" r="1.6" fill="#0a0e12"/>
+      <path d="M12 15.6v2" stroke="#0a0e12" stroke-width="1.6" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-logo" viewBox="0 0 64 64">
+      <path d="M32 4C19.3 4 10 13.6 10 26.5V56c0 2.1 2.4 3.2 4 1.9l4.4-3.6c.8-.6 1.9-.6 2.7 0l4.5 3.6c.8.6 1.9.6 2.7 0l2.4-1.9c.8-.6 1.9-.6 2.7 0l2.4 1.9c.8.6 1.9.6 2.7 0l4.5-3.6c.8-.6 1.9-.6 2.7 0L50 57.9c1.6 1.3 4 .2 4-1.9V26.5C54 13.6 44.7 4 32 4Z" fill="url(#g-mint)"/>
+      <circle cx="32" cy="25" r="6.5" fill="#071014"/>
+      <path d="M28.6 29.5h6.8l2.6 13.5H26z" fill="#071014"/>
+    </symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12l8-8m-3 3 2.5 2.5M14 9l2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-pad" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><g fill="currentColor"><circle cx="9" cy="9" r="1.2"/><circle cx="12" cy="9" r="1.2"/><circle cx="15" cy="9" r="1.2"/><circle cx="9" cy="12.5" r="1.2"/><circle cx="12" cy="12.5" r="1.2"/><circle cx="15" cy="12.5" r="1.2"/><circle cx="12" cy="16" r="1.2"/></g></symbol>
+    <symbol id="i-pick" viewBox="0 0 24 24"><path d="M4 20 14 10m0 0 3-1 3-5-1-1-5 3-1 3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-door" viewBox="0 0 24 24"><path d="M6 21V4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21M3.5 21h17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="14.5" cy="12.5" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".6"/><path d="M12 12 18 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-groups" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="3" width="8" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="13" width="8" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="13" width="8" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6H21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7m-7 0 1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15ZM10 20.5h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4Z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<!-- Floating lock icons over doors -->
+<div id="icons"></div>
+
+<!-- Toasts -->
+<div id="toasts"></div>
+
+<!-- Keypad -->
+<div id="keypad" class="modal" hidden>
+  <div class="device">
+    <div class="device-glow"></div>
+    <div class="device-head">
+      <svg class="device-logo"><use href="#i-logo"/></svg>
+      <div>
+        <div class="eyebrow">Secure entry</div>
+        <div class="device-title" id="kp-name">Door</div>
+      </div>
+      <div class="device-led" id="kp-led"></div>
+    </div>
+    <div class="screen" id="kp-screen">
+      <div class="scanline"></div>
+      <div class="dots" id="kp-dots"></div>
+      <div class="screen-msg" id="kp-msg">Enter code</div>
+    </div>
+    <div class="keys" id="kp-keys"></div>
+    <div class="device-foot"><kbd>0-9</kbd> type <kbd>⏎</kbd> enter <kbd>Esc</kbd> leave</div>
+  </div>
+</div>
+
+<!-- Lockpick -->
+<div id="pick" class="modal" hidden>
+  <div class="pick-stage">
+    <div class="pick-head">
+      <div class="eyebrow">Lockpick</div>
+      <div class="pick-title" id="pk-name">Door</div>
+    </div>
+    <div class="dial-wrap">
+      <svg class="dial" viewBox="0 0 400 400" id="pk-dial">
+        <defs>
+          <radialGradient id="dial-face" cx="50%" cy="45%" r="60%">
+            <stop offset="0" stop-color="#18222b"/>
+            <stop offset="1" stop-color="#070a0d"/>
+          </radialGradient>
+          <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        </defs>
+        <circle cx="200" cy="200" r="178" fill="url(#dial-face)" stroke="rgba(255,255,255,.08)" stroke-width="2"/>
+        <g id="pk-ticks"></g>
+        <circle cx="200" cy="200" r="150" fill="none" stroke="rgba(255,255,255,.06)" stroke-width="22"/>
+        <path id="pk-zone" fill="none" stroke="url(#g-mint)" stroke-width="22" stroke-linecap="round" filter="url(#glow)"/>
+        <circle id="pk-progress" cx="200" cy="200" r="122" fill="none" stroke="url(#g-mint)" stroke-width="3" stroke-linecap="round" stroke-dasharray="766.5" stroke-dashoffset="766.5" transform="rotate(-90 200 200)" opacity=".85"/>
+        <circle id="pk-ring" cx="200" cy="200" r="132" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="1" stroke-dasharray="2 6"/>
+        <g id="pk-needle">
+          <line x1="200" y1="200" x2="200" y2="38" stroke="#eef3f6" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="200" cy="44" r="9" fill="#eef3f6"/>
+        </g>
+        <circle cx="200" cy="200" r="64" fill="#0b1014" stroke="rgba(62,240,181,.25)" stroke-width="2"/>
+        <g transform="translate(176 172) scale(2)" color="#3ef0b5"><use id="pk-lock" href="#i-lock" width="24" height="24"/></g>
+      </svg>
+      <div class="pins" id="pk-pins"></div>
+    </div>
+    <div class="pick-count" id="pk-count">Pin <b>1</b> of 4</div>
+    <div class="pick-hint"><kbd>Space</kbd> or click when the pick is in the green <span class="sep">·</span> <kbd>Esc</kbd> give up</div>
+  </div>
+</div>
+
+<!-- Editor -->
+<div id="editor" class="modal" hidden>
+  <div class="aurora"><i></i><i></i><i></i><i></i></div>
+  <div class="grain"></div>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand">
+        <svg class="brand-logo"><use href="#i-logo"/></svg>
+        <div>
+          <div class="brand-name">Phantom</div>
+          <div class="brand-sub">Doorlock</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <button data-view="doors" class="on"><svg><use href="#i-door"/></svg><span>Doors</span><em id="nav-count">0</em></button>
+        <button data-view="scan"><svg><use href="#i-radar"/></svg><span>Scan &amp; add</span></button>
+        <button data-view="groups"><svg><use href="#i-groups"/></svg><span>Groups</span></button>
+        <button data-view="logs"><svg><use href="#i-pulse"/></svg><span>Activity</span></button>
+      </nav>
+      <div class="rail-foot">
+        <div class="gauge" id="gauge">
+          <svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" class="g-track"/><circle cx="60" cy="60" r="50" class="g-fill" id="gauge-fill"/></svg>
+          <div class="gauge-mid"><b id="gauge-n">0</b><span>of 256</span></div>
+        </div>
+        <div class="gauge-label">door rules in use</div>
+        <div class="rail-status" id="rail-status"><i></i><span>Policy online</span></div>
+        <button class="ghost-btn sound-btn" id="sound-btn" title="Sounds"><svg><use href="#i-sound"/></svg><span>Sounds on</span></button>
+      </div>
+    </aside>
+
+    <main class="stage">
+      <header class="top">
+        <div>
+          <div class="eyebrow" id="view-eyebrow">Overview</div>
+          <h1 id="view-title">Doors</h1>
+        </div>
+        <div class="top-actions">
+          <button class="close-btn" id="close-btn" title="Close (Esc)"><svg><use href="#i-x"/></svg></button>
+        </div>
+      </header>
+
+      <!-- Doors -->
+      <section class="view on" data-view="doors">
+        <div class="stats" id="stats"></div>
+        <div class="toolbar">
+          <label class="search"><svg><use href="#i-search"/></svg><input id="search" placeholder="Search doors, groups, jobs…" spellcheck="false"></label>
+          <div class="chips" id="group-chips"></div>
+          <button class="mint-btn" id="new-door"><svg><use href="#i-plus"/></svg>New door</button>
+        </div>
+        <div class="door-list" id="door-list"></div>
+      </section>
+
+      <!-- Scan -->
+      <section class="view" data-view="scan">
+        <div class="scan-grid">
+          <div class="radar-card">
+            <div class="radar" id="radar">
+              <div class="radar-rings"><i></i><i></i><i></i><i></i></div>
+              <div class="radar-cross"></div>
+              <div class="radar-sweep"></div>
+              <div class="radar-you"><svg viewBox="0 0 20 20"><path d="M10 2 16 17 10 13.5 4 17Z" fill="#3ef0b5"/></svg></div>
+              <div class="radar-blips" id="radar-blips"></div>
+              <div class="radar-range" id="radar-range">6 m</div>
+            </div>
+            <div class="radar-controls">
+              <div class="slider-row">
+                <span>Range</span>
+                <input type="range" id="scan-radius" min="2" max="25" value="6">
+                <b id="scan-radius-v">6 m</b>
+              </div>
+              <button class="mint-btn wide" id="scan-btn"><svg><use href="#i-radar"/></svg>Scan for doors</button>
+            </div>
+          </div>
+          <div class="scan-side">
+            <div class="panel-title">Found <span id="scan-count"></span></div>
+            <div class="scan-list" id="scan-list">
+              <div class="empty-state small">
+                <svg><use href="#i-radar"/></svg>
+                <p>Stand at the door you want to lock and press <b>Scan</b>. Pick up to four for double doors and gates.</p>
+              </div>
+            </div>
+            <div class="manual">
+              <div class="panel-title">Or type an id</div>
+              <div class="manual-row">
+                <input id="manual-id" placeholder="16 hex digits from doorprobe" maxlength="16" spellcheck="false">
+                <button class="ghost-btn" id="manual-add">Add</button>
+              </div>
+            </div>
+            <button class="mint-btn wide big" id="scan-create" disabled><svg><use href="#i-plus"/></svg><span>Create door from selection</span></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Groups -->
+      <section class="view" data-view="groups">
+        <div class="group-grid" id="group-grid"></div>
+      </section>
+
+      <!-- Logs -->
+      <section class="view" data-view="logs">
+        <div class="toolbar">
+          <label class="search"><svg><use href="#i-search"/></svg><input id="log-search" placeholder="Filter by door, person or action…" spellcheck="false"></label>
+          <button class="ghost-btn" id="log-refresh">Refresh</button>
+        </div>
+        <div class="timeline" id="timeline"></div>
+      </section>
+    </main>
+
+    <!-- Door drawer -->
+    <div class="drawer-veil" id="veil"></div>
+    <aside class="drawer" id="drawer">
+      <div class="drawer-head">
+        <div class="drawer-orb" id="dr-orb"><svg><use href="#i-lock"/></svg></div>
+        <div class="drawer-titles">
+          <div class="eyebrow" id="dr-eyebrow">New door</div>
+          <input class="title-input" id="dr-name" placeholder="Name this door" maxlength="48" spellcheck="false">
+        </div>
+        <button class="close-btn small" id="dr-close"><svg><use href="#i-x"/></svg></button>
+      </div>
+      <div class="drawer-body" id="dr-body">
+
+        <div class="sect">
+          <div class="sect-title"><span>01</span>Place</div>
+          <div class="field">
+            <label>Group</label>
+            <input id="dr-group" list="group-options" placeholder="mrpd, pillbox, vault… (optional)" maxlength="32" spellcheck="false">
+            <datalist id="group-options"></datalist>
+            <small>Doors in one group can be locked down together.</small>
+          </div>
+          <div class="field">
+            <label>Game doors in this entry <em id="dr-parts-n"></em></label>
+            <div class="parts" id="dr-parts"></div>
+            <button class="ghost-btn small" id="dr-scan"><svg><use href="#i-radar"/></svg>Scan more</button>
+          </div>
+        </div>
+
+        <div class="sect">
+          <div class="sect-title"><span>02</span>Who gets in</div>
+          <div class="toggle-row big">
+            <div><b>Everyone</b><small>No lock checks: anyone can lock and unlock.</small></div>
+            <label class="switch"><input type="checkbox" id="dr-everyone"><i></i></label>
+          </div>
+          <div class="access" id="dr-access">
+            <div class="acc-block" data-kind="jobs">
+              <div class="acc-head"><svg><use href="#i-shield"/></svg><b>Jobs</b><small>with the lowest grade, on duty if you want</small></div>
+              <div class="tokens" id="acc-jobs"></div>
+              <div class="picker" data-kind="jobs"></div>
+            </div>
+            <div class="acc-block" data-kind="gangs">
+              <div class="acc-head"><svg><use href="#i-groups"/></svg><b>Gangs</b><small>with the lowest grade</small></div>
+              <div class="tokens" id="acc-gangs"></div>
+              <div class="picker" data-kind="gangs"></div>
+            </div>
+            <div class="acc-block" data-kind="items">
+              <div class="acc-head"><svg><use href="#i-key"/></svg><b>Items</b><small>keycards and keys, carried</small></div>
+              <div class="tokens" id="acc-items"></div>
+              <div class="picker" data-kind="items"></div>
+            </div>
+            <div class="acc-block" data-kind="players">
+              <div class="acc-head"><svg><use href="#i-door"/></svg><b>Players</b><small>by their account</small></div>
+              <div class="tokens" id="acc-players"></div>
+              <div class="picker" data-kind="players"></div>
+            </div>
+            <div class="acc-block" data-kind="aces">
+              <div class="acc-head"><svg><use href="#i-shield"/></svg><b>Permissions</b><small>aces from permissions.txt</small></div>
+              <div class="tokens" id="acc-aces"></div>
+              <div class="picker" data-kind="aces"></div>
+            </div>
+            <div class="acc-block">
+              <div class="acc-head"><svg><use href="#i-pad"/></svg><b>Passcode</b><small>a keypad for anyone who knows it</small></div>
+              <div class="code-row">
+                <input id="dr-code" inputmode="numeric" maxlength="8" placeholder="none" spellcheck="false">
+                <button class="ghost-btn small" id="dr-code-gen">Generate</button>
+                <button class="ghost-btn small" id="dr-code-clear">Clear</button>
+              </div>
+            </div>
+          </div>
+          <div class="xel-note" id="xel-note" hidden>XEL isn't running, so jobs, gangs and items can be typed but are only checked once it is.</div>
+        </div>
+
+        <div class="sect">
+          <div class="sect-title"><span>03</span>Behaviour</div>
+          <div class="toggle-row">
+            <div><b>Locked after a restart</b><small>The state the door starts in.</small></div>
+            <label class="switch"><input type="checkbox" id="dr-start" checked><i></i></label>
+          </div>
+          <div class="slider-field">
+            <div class="slider-head"><b>Auto-lock</b><span id="dr-auto-v">Off</span></div>
+            <input type="range" id="dr-auto" min="0" max="300" step="5" value="0">
+            <div class="presets" id="dr-auto-presets"><button data-v="0">Off</button><button data-v="10">10s</button><button data-v="30">30s</button><button data-v="60">1m</button><button data-v="300">5m</button></div>
+          </div>
+          <div class="slider-field">
+            <div class="slider-head"><b>Reach</b><span id="dr-reach-v">2.0 m</span></div>
+            <input type="range" id="dr-reach" min="1" max="6" step="0.5" value="2">
+          </div>
+          <div class="toggle-row">
+            <div><b>Swing open when unlocked</b><small>For gates and garage doors that should open by themselves.</small></div>
+            <label class="switch"><input type="checkbox" id="dr-swing"><i></i></label>
+          </div>
+          <div class="toggle-row">
+            <div><b>Hide the floating icon</b><small>Secret doors: still works, shows nothing.</small></div>
+            <label class="switch"><input type="checkbox" id="dr-hidden"><i></i></label>
+          </div>
+        </div>
+
+        <div class="sect">
+          <div class="sect-title"><span>04</span>Break-in</div>
+          <div class="toggle-row">
+            <div><b>Can be lockpicked</b><small>People without access can try, with a lockpick.</small></div>
+            <label class="switch"><input type="checkbox" id="dr-pick"><i></i></label>
+          </div>
+          <div class="seg" id="dr-level"><button data-v="easy">Easy</button><button data-v="normal" class="on">Normal</button><button data-v="hard">Hard</button><i></i></div>
+          <div class="toggle-row">
+            <div><b>Alert police</b><small>On-duty officers get a message when someone starts picking it.</small></div>
+            <label class="switch"><input type="checkbox" id="dr-alert"><i></i></label>
+          </div>
+        </div>
+
+        <div class="meta" id="dr-meta"></div>
+      </div>
+      <div class="drawer-foot">
+        <button class="hold-btn" id="dr-delete"><i></i><svg><use href="#i-trash"/></svg><span>Hold to delete</span></button>
+        <div class="spacer"></div>
+        <button class="ghost-btn" id="dr-cancel">Cancel</button>
+        <button class="mint-btn big" id="dr-save"><span>Save door</span></button>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

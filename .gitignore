@@ -1,0 +1,11 @@
+# Server data written by Phantom Doorlock at runtime.
+# Holds door passcodes and player keys: never commit or share this.
+store.json
+**/store.json
+
+# Packaged downloads
+*.zip
+
+# OS junk
+.DS_Store
+Thumbs.db
