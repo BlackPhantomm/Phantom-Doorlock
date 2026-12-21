@@ -856,6 +856,71 @@ function editor_actions.logs(source)
     net.emit(source, EVENT .. "logs", out)
 end
 
+-- The entity finder: the cars, people and players the server knows
+-- around an editor. The client adds what only its game can see
+-- (doors, map objects, ATMs, pumps, what the camera points at).
+local FIND_MOST = 200
+local find_wait = {}
+
+local function round(v, step)
+    return math.floor(v / step + 0.5) * step
+end
+
+function editor_actions.find(source, radius)
+    if source == 0 then return end
+    local t = now()
+    if find_wait[source] and t < find_wait[source] then
+        net.emit(source, EVENT .. "found", {}, "busy")
+        return
+    end
+    find_wait[source] = t + 1
+    local rec = player(source)
+    local at = rec and xyz(rec.pos)
+    if not at then
+        net.emit(source, EVENT .. "found", {}, "nopos")
+        return
+    end
+    local r = num(radius, 1, 50) or 25
+    local out = {}
+    local function add(item, pos)
+        local d = dist(at, pos)
+        if d > r then return end
+        item.x, item.y, item.z = round(pos.x, 0.001), round(pos.y, 0.001), round(pos.z, 0.001)
+        item.distance = round(d, 0.01)
+        out[#out + 1] = item
+    end
+    local ok, all = pcall(objects)
+    for _, o in ipairs(ok and type(all) == "table" and all or {}) do
+        local pos = xyz(o.pos)
+        if pos and (o.kind == "vehicle" or o.kind == "ped") then
+            local seated = 0
+            for _ in ipairs(type(o.occupants) == "table" and o.occupants or {}) do seated += 1 end
+            add({
+                cat = o.kind, id = tostring(o.id), model = o.model and tostring(o.model) or nil,
+                heading = num(o.heading) and round(o.heading, 0.1) or nil,
+                ambient = o.ambient == true, parked = o.parked == true,
+                driving = o.driving == true, world = o.world == true,
+                owner = o.owner, owner_name = o.owner and name_of(o.owner) or nil,
+                seated = seated, zone = o.zone,
+            }, pos)
+        end
+    end
+    local okp, people = pcall(players)
+    for _, pl in ipairs(okp and type(people) == "table" and people or {}) do
+        local pos = xyz(pl.pos)
+        if pos then
+            add({
+                cat = "player", id = tostring(pl.id), name = name_of(pl.id),
+                heading = num(pl.heading) and round(pl.heading, 0.1) or nil,
+                zone = pl.zone, you = pl.id == source,
+            }, pos)
+        end
+    end
+    table.sort(out, function(a, b) return a.distance < b.distance end)
+    while #out > FIND_MOST do table.remove(out) end
+    net.emit(source, EVENT .. "found", out, "ok")
+end
+
 net.on(EVENT .. "editor", function(source, action, ...)
     if not is_editor(source) then
         result(source, "error", say("no_admin"))
@@ -958,6 +1023,7 @@ on("player_left", function(p)
     if not id then return end
     sent_access[id] = nil
     picks[id] = nil
+    find_wait[id] = nil
     local prefix = id .. ":"
     for key in pairs(wrong) do
         if key:sub(1, #prefix) == prefix then wrong[key] = nil end

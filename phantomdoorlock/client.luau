@@ -14,6 +14,10 @@ local focus = nil            -- the door whose reach we stand in
 local modal = nil            -- "keypad", "pick", "editor" or nil
 local editor_open = false
 local scan_marks = {}        -- label ids set for scanned doors
+local aiming = false         -- the finder's aim mode: editor hidden, camera free
+local aim_hit = nil          -- what the camera points at now
+local AIM_RANGE = 120        -- metres the aim ray reaches
+local PART_MOST = 300        -- map objects the finder sends the page, nearest first
 local last_icons = ""
 local page_ok = type(SendNUIMessage) == "function"
 
@@ -23,6 +27,22 @@ end
 
 local function page(msg)
     if page_ok then pcall(SendNUIMessage, msg) end
+end
+
+local function pressed(key)
+    if not (input and input.pressed) then return false end
+    if input.has_key then
+        local ok, known = pcall(input.has_key, key)
+        if not ok or not known then return false end
+    end
+    local ok, hit = pcall(input.pressed, key)
+    return ok and hit == true
+end
+
+local function pad(button)
+    if not (input and input.pad_pressed) then return false end
+    local ok, hit = pcall(input.pad_pressed, button)
+    return ok and hit == true
 end
 
 local function own_pos()
@@ -79,6 +99,8 @@ local function clear_scan()
 end
 
 local function close_modal()
+    aiming = false
+    aim_hit = nil
     modal = nil
     editor_open = false
     clear_scan()
@@ -155,6 +177,11 @@ net.on(EVENT .. "logs", function(rows)
     page({ type = "logs", rows = rows })
 end)
 
+net.on(EVENT .. "found", function(items, status)
+    if not editor_open then return end
+    page({ type = "found", items = type(items) == "table" and items or {}, status = status })
+end)
+
 ----------------------------------------------------------------------
 -- Page callbacks
 ----------------------------------------------------------------------
@@ -227,6 +254,183 @@ on_page("mark", function(data)
         end
     end
 end)
+
+----------------------------------------------------------------------
+-- The entity finder
+----------------------------------------------------------------------
+
+local function round(v, step)
+    return math.floor(v / step + 0.5) * step
+end
+
+local function point(x, y, z)
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    if not (x and y and z) then return nil end
+    return { x = x, y = y, z = z }
+end
+
+-- An item for the page: rounded, with its distance from `at`.
+local function item(cat, fields, pos, at)
+    fields.cat = cat
+    fields.x, fields.y, fields.z = round(pos.x, 0.001), round(pos.y, 0.001), round(pos.z, 0.001)
+    fields.distance = round(dist(pos, at), 0.01)
+    return fields
+end
+
+-- Everything this game can see around `at`; the server sends the rest.
+local function find_local(radius, at)
+    local out, notes = {}, {}
+    if world and world.doors then
+        local ok, found = pcall(world.doors, radius, at)
+        for _, d in ipairs(ok and type(found) == "table" and found or {}) do
+            local pos = point(d.x, d.y, d.z)
+            if pos then
+                out[#out + 1] = item("door", { id = d.id, locked = d.locked, closed = d.closed }, pos, at)
+            end
+        end
+        if not ok or not found then notes.doors = "unreadable" end
+    else
+        notes.doors = "old"
+    end
+    if world and world.parts then
+        local ok, found = pcall(world.parts, radius, at)
+        local parts, unplaced = {}, 0
+        for _, part in ipairs(ok and type(found) == "table" and found or {}) do
+            local pos = point(part.x, part.y, part.z)
+            if pos then
+                parts[#parts + 1] = item("object", { id = part.model, model = part.model, kind = part.kind }, pos, at)
+            else
+                unplaced += 1
+            end
+        end
+        table.sort(parts, function(a, b) return a.distance < b.distance end)
+        notes.objects_total = #parts
+        notes.objects_unplaced = unplaced
+        for i = 1, math.min(#parts, PART_MOST) do out[#out + 1] = parts[i] end
+        if not ok or not found then notes.objects = "unreadable" end
+    else
+        notes.objects = "old"
+    end
+    -- ATMs and pumps: the game's nearest one each, within 10 m.
+    local close = math.min(radius, 10)
+    if atm and atm.near then
+        local ok, a = pcall(atm.near, close)
+        local pos = ok and type(a) == "table" and point(a.x, a.y, a.z)
+        if pos then
+            out[#out + 1] = item("atm", { id = a.model, model = a.model, heading = a.heading }, pos, at)
+        end
+    end
+    if pump and pump.near then
+        local ok, a = pcall(pump.near, close)
+        local pos = ok and type(a) == "table" and point(a.x, a.y, a.z)
+        if pos then
+            out[#out + 1] = item("pump", { id = a.model, model = a.model, kind = a.kind }, pos, at)
+        end
+    end
+    return out, notes
+end
+
+on_page("find", function(data)
+    if not editor_open then return { ok = false } end
+    local at = own_pos()
+    if not at then return { ok = false, reason = "nopos" } end
+    local radius = tonumber(data.radius) or 15
+    if radius < 1 then radius = 1 elseif radius > 50 then radius = 50 end
+    net.emit(EVENT .. "editor", "find", radius)
+    local items, notes = find_local(radius, at)
+    return { ok = true, items = items, notes = notes }
+end)
+
+-- Aim mode: the editor steps aside, the player looks at anything and
+-- presses the use key to take it.
+local function camera_ray()
+    if not (camera and camera.get and world and world.raycast) then return nil end
+    local ok, cam = pcall(camera.get)
+    if not ok or type(cam) ~= "table" or not cam.x then return nil end
+    local h = math.rad(tonumber(cam.heading) or 0)
+    local pitch = math.rad(tonumber(cam.pitch) or 0)
+    -- Heading 0 looks north (+y) and 90 west (-x); pitch up is positive.
+    local flat = math.cos(pitch)
+    local from = { x = cam.x, y = cam.y, z = cam.z }
+    local to = {
+        x = cam.x - math.sin(h) * flat * AIM_RANGE,
+        y = cam.y + math.cos(h) * flat * AIM_RANGE,
+        z = cam.z + math.sin(pitch) * AIM_RANGE,
+    }
+    local okr, hit = pcall(world.raycast, from, to)
+    if not okr or type(hit) ~= "table" or not hit.x then return false end
+    local pos = point(hit.x, hit.y, hit.z)
+    if not pos then return false end
+    local n = type(hit.normal) == "table" and hit.normal or {}
+    return {
+        x = round(pos.x, 0.001), y = round(pos.y, 0.001), z = round(pos.z, 0.001),
+        entity = hit.entity and tostring(hit.entity) or nil,
+        normal = { x = round(tonumber(n.x) or 0, 0.001), y = round(tonumber(n.y) or 0, 0.001), z = round(tonumber(n.z) or 0, 0.001) },
+        distance = round(dist(pos, from), 0.01),
+    }
+end
+
+-- What stands at the aimed point: the doors and map objects there.
+local function at_hit(hit)
+    local out = {}
+    local pos = { x = hit.x, y = hit.y, z = hit.z }
+    if world and world.doors then
+        local ok, found = pcall(world.doors, 2.5, pos)
+        for i, d in ipairs(ok and type(found) == "table" and found or {}) do
+            if i > 3 then break end
+            local p = point(d.x, d.y, d.z)
+            if p then out[#out + 1] = item("door", { id = d.id, locked = d.locked, closed = d.closed }, p, pos) end
+        end
+    end
+    if world and world.parts then
+        local ok, found = pcall(world.parts, 1.5, pos)
+        local parts = {}
+        for _, part in ipairs(ok and type(found) == "table" and found or {}) do
+            local p = point(part.x, part.y, part.z)
+            if p then parts[#parts + 1] = item("object", { id = part.model, model = part.model, kind = part.kind }, p, pos) end
+        end
+        table.sort(parts, function(a, b) return a.distance < b.distance end)
+        for i = 1, math.min(#parts, 5) do out[#out + 1] = parts[i] end
+    end
+    return out
+end
+
+on_page("aim", function(data)
+    if not editor_open then return { ok = false } end
+    if data.on == false then
+        aiming = false
+        aim_hit = nil
+        take_focus()
+        return { ok = true }
+    end
+    if not (camera and camera.get and world and world.raycast) then
+        return { ok = false, reason = "old" }
+    end
+    aiming = true
+    aim_hit = nil
+    release_focus()
+    return { ok = true, key = string.upper(conf.use_key or "e") }
+end)
+
+set_interval(80, function()
+    if not aiming then return end
+    aim_hit = camera_ray()
+    page({ type = "aim", hit = aim_hit or false })
+end)
+
+local function aim_tick()
+    if not aiming then return end
+    if pressed(conf.use_key or "e") or pad("a") then
+        local hit = aim_hit
+        aiming = false
+        take_focus()
+        page({ type = "aim_take", hit = hit or false, near = hit and at_hit(hit) or {} })
+    elseif pressed("backspace") or pad("b") then
+        aiming = false
+        take_focus()
+        page({ type = "aim_take", hit = false, cancelled = true, near = {} })
+    end
+end
 
 -- Where we stand, and which way we face (degrees), so the radar turns with us.
 on_page("here", function()
@@ -329,22 +533,6 @@ end
 -- Keys
 ----------------------------------------------------------------------
 
-local function pressed(key)
-    if not (input and input.pressed) then return false end
-    if input.has_key then
-        local ok, known = pcall(input.has_key, key)
-        if not ok or not known then return false end
-    end
-    local ok, hit = pcall(input.pressed, key)
-    return ok and hit == true
-end
-
-local function pad(button)
-    if not (input and input.pad_pressed) then return false end
-    local ok, hit = pcall(input.pad_pressed, button)
-    return ok and hit == true
-end
-
 local function use_door(d)
     if mine[d.id] then
         net.emit(EVENT .. "use", d.id)
@@ -360,6 +548,7 @@ end
 on("tick", function()
     if not page_ok then return end
     push_icons()
+    aim_tick()
     if modal or not focus then return end
     if input and input.overlay_busy then
         local ok, busy = pcall(input.overlay_busy)

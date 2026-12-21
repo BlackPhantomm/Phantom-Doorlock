@@ -18,6 +18,17 @@ through. People with access press E and it opens.
   you face, and labels them in the world so you see which is
   which. No `doorprobe`, no copying hex codes (you still can
   type one in)
+- **Entity finder.** A second radar in the editor that shows
+  everything around you, not just doors: map objects (furniture,
+  props, posts), vehicles, people, players, ATMs and fuel pumps,
+  each with its id, model, position, heading and distance. Filter
+  by kind, search, copy any value or the whole thing as a Luau
+  table, and show it in the world. **Aim mode** hides the editor:
+  look at anything, press E, and you get what's there
+- **Move any window.** Drag the editor by its header or the grip,
+  and the keypad and lockpick by their grips. Each one stays
+  where you put it. Double-click a grip, or press Reset position,
+  to put it back in the middle
 - **Floating lock icons** on each door: a small glass orb, red
   when locked and mint when open, that grows into a prompt as
   you walk up: `E Unlock`, `E Keypad`, `G Lockpick` or
@@ -56,6 +67,27 @@ through. People with access press E and it opens.
 - For the radar scan: a FasterMP build with `world.doors`.
   On an older build the editor says so and you type the id from
   the F9 console's `doorprobe` instead
+
+## The entity finder
+
+Open `/doorlock` and go to **Entity finder**. **Scan everything**
+lists what's around you, up to 50 m:
+
+| Kind | Where it comes from | What you get |
+|---|---|---|
+| Doors | your game (`world.doors`) | door id, position, the game's lock state |
+| Objects | your game (`world.parts`) | model, position. The nearest 300 |
+| Vehicles, people | the server's shared objects | object id, model, position, heading, who made it, whose game runs it |
+| Players | the server | id, name, position, heading |
+| ATMs, pumps | your game (`atm.near`, `pump.near`) | the nearest one of each, within 10 m |
+
+**Aim at it** reads what your camera points at (`world.raycast`):
+the entity's id when you look at a car, person or object, and the
+point and distance otherwise. Press E to take it, Backspace to go
+back. Doors and objects at that point are added too.
+
+Only editors (the same people who can open `/doorlock`) can scan,
+and once a second at most.
 
 ## Install
 
@@ -107,18 +139,26 @@ alerts, the items Phantom Doorlock adds to XEL (`lockpick`,
   try, a minimum time, a cooldown, the item, and an alert
 - A restart puts every door back in its "locked after a
   restart" state
+- The finder lists what FasterMP can see. The game's own traffic
+  and pedestrians show up only once they are shared objects;
+  aim mode still gives you their entity id
+- Copy buttons need the game's browser to allow copying. If it
+  doesn't, select the text and press Ctrl+C
 - "Swing open" needs a FasterMP server with `SixM.SetDoorOpen`.
   On older ones doors still lock and unlock, but don't hold open
 
 ## Honest status
 
-v1.0.0. The server side was tested against a real FasterMP server
+v1.1.0. The server side was tested against a real FasterMP server
 with XEL and scripted players (access, passcodes, lockouts,
-auto-lock, groups, lockpicks, bad input, restarts). The whole UI
-was driven in a browser. Not yet checked in the game itself:
-the radar scan (`world.doors` is new in FasterMP), the icon
-positions over real doors, and the lock holding from both
-players' sides. If anything is off, screenshot the console or F9
+auto-lock, groups, lockpicks, bad input, restarts, the entity
+finder's server side). The whole UI was driven in a browser,
+moving windows included. Not yet checked in the game itself:
+the radar scan (`world.doors` is new in FasterMP), the entity
+finder's game side (objects, ATMs, pumps and aim mode), the icon
+positions over real doors, whether the game's browser keeps a
+moved window's place between sessions, and the lock holding from
+both players' sides. If anything is off, screenshot the console or F9
 and send it.
 
 ## Licence

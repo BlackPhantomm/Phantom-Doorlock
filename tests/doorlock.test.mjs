@@ -1,6 +1,8 @@
 // Phantom Doorlock against a real FasterMP server with XEL, and players
 // who send what their games would. Uses XEL's test harness:
 //   XEL=<path to the xel repo> SIXM_SERVER=... SIXM_RESOURCES=... node tests/doorlock.test.mjs
+// The server and the test player (TESTCLIENT) must be the same FasterMP build: the
+// server turns other builds away.
 import { cpSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -259,6 +261,44 @@ await test('doors come back after a restart, in their start state', async () => 
     const list = (await ann.next(E + 'doors', (a) => a[0].length === 1)).args[0];
     if (list[0].locked !== false || list[0].name !== 'Front Desk') throw new Error(JSON.stringify(list));
     await s.run('doorlock', /#1 Front Desk \[mrpd\] unlocked/);
+    if (s.errors().length) throw new Error(s.errors().join('\n'));
+  } finally { await s.remove(); }
+});
+
+await test('the entity finder: editors only, players in range, a short wait between scans', async () => {
+  const s = await server();
+  try {
+    const ann = await admin(s);
+    const bob = await person(s, 'Bob', [DOOR_AT[0] + 6, DOOR_AT[1], DOOR_AT[2]]);
+    const far = await person(s, 'Fay', [DOOR_AT[0] + 400, DOOR_AT[1], DOOR_AT[2]]);
+    await sleep(600); // positions reach the server
+
+    let from = ann.events.length;
+    ann.emit(E + 'editor', 'find', 20);
+    const found = await ann.next(E + 'found', () => true, 8000, from);
+    const [items, status] = found.args;
+    if (status !== 'ok') throw new Error('status ' + status);
+    const list = Array.isArray(items) ? items : [];
+    const me = list.find((i) => i.cat === 'player' && i.you);
+    const near = list.find((i) => i.cat === 'player' && i.id === String(bob.id));
+    if (!me || !near) throw new Error('players missing: ' + JSON.stringify(list));
+    if (list.some((i) => i.id === String(far.id) && i.cat === 'player')) throw new Error('a player 400 m away was in a 20 m scan');
+    if (Math.abs(near.distance - 6) > 1.5) throw new Error('distance ' + near.distance);
+    if (list.some((i) => i.distance > 20)) throw new Error('something beyond the range');
+
+    // At once again: too soon.
+    from = ann.events.length;
+    ann.emit(E + 'editor', 'find', 20);
+    const again = await ann.next(E + 'found', () => true, 8000, from);
+    if (again.args[1] !== 'busy') throw new Error('no wait between scans: ' + again.args[1]);
+
+    // A player who isn't an editor gets nothing but a refusal.
+    from = bob.events.length;
+    bob.emit(E + 'editor', 'find', 50);
+    const [kind] = await result(bob, from);
+    if (kind !== 'error') throw new Error('stranger got ' + kind);
+    await sleep(500);
+    if (bob.events.slice(from).some((e) => e.name === E + 'found')) throw new Error('stranger got a scan');
     if (s.errors().length) throw new Error(s.errors().join('\n'));
   } finally { await s.remove(); }
 });

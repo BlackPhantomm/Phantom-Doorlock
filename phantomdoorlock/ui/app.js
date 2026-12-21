@@ -352,6 +352,7 @@
   const VIEWS = {
     doors: ['Overview', 'Doors'], scan: ['Find doors', 'Scan & add'],
     groups: ['Lockdowns', 'Groups'], logs: ['Who did what', 'Activity'],
+    finder: ['Everything around you', 'Entity finder'],
   };
 
   function doorsList() { return arr(ed.data && ed.data.doors); }
@@ -367,6 +368,7 @@
     $('#editor').hidden = false;
     setView(ed.view || 'doors', true);
     renderEditor();
+    requestAnimationFrame(() => Move.fit('editor'));
     Sound.play('open');
   }
 
@@ -378,7 +380,7 @@
     $('#view-eyebrow').textContent = VIEWS[v][0];
     $('#view-title').textContent = VIEWS[v][1];
     if (v === 'logs') post('editor', { action: 'logs' });
-    if (v === 'scan') { paintRadar(); markSelection(); } else post('mark', { marks: [] });
+    if (v === 'scan') { paintRadar(); markSelection(); } else if (v === 'finder') { renderFinder(); markFinder(); } else post('mark', { marks: [] });
     if (!quiet) Sound.play('tick');
   }
 
@@ -408,6 +410,7 @@
     renderDoors();
     renderGroups();
     paintRadar();
+    if (ed.view === 'finder') renderFinderDetail();
   }
 
   function accessPills(d) {
@@ -616,6 +619,428 @@
     $('#manual-id').value = '';
     toggleSel(v);
   }
+
+
+  /* ---------------- entity finder
+   * Doors, map objects, ATMs and pumps come from this game (scan
+   * answers at once); cars, people and players from the server
+   * (a 'found' message just after). Aim mode reads what the camera
+   * points at. */
+  const CATS = {
+    door: ['Doors', '#3ef0b5', 'i-door'],
+    object: ['Objects', '#ffc25c', 'i-cube'],
+    vehicle: ['Vehicles', '#58a6ff', 'i-car'],
+    ped: ['People', '#a594ff', 'i-person'],
+    player: ['Players', '#ff7ad9', 'i-crown'],
+    atm: ['ATMs', '#6ee7ff', 'i-cash'],
+    pump: ['Pumps', '#ff9f43', 'i-fuel'],
+    hit: ['Aimed at', '#f4f7fa', 'i-target'],
+  };
+  const fd = { local: [], server: [], hits: [], cat: 'all', q: '', sel: null, notes: {}, serverNote: '', scanned: false };
+  const LIST_MOST = 250;
+
+  const short = (v, n = 10) => { v = String(v ?? ''); return v.length > n + 2 ? v.slice(0, n) + '…' : v; };
+  const keyOf = (it) => `${it.cat}:${it.id}:${it.x}:${it.y}`;
+  const f3 = (v) => (typeof v === 'number' ? v.toFixed(2) : '—');
+
+  function fdItems() {
+    const all = fd.hits.concat(fd.local, fd.server);
+    if (fd.here) {
+      // Server items are measured from the server's idea of where we are: keep one scale.
+      for (const it of all) if (typeof it.distance !== 'number' && typeof it.x === 'number') {
+        it.distance = Math.hypot(it.x - fd.here.x, it.y - fd.here.y, (it.z || 0) - (fd.here.z || 0));
+      }
+    }
+    return all;
+  }
+
+  function fdTitle(it) {
+    switch (it.cat) {
+      case 'door': return `Door ${short(it.id, 6)}`;
+      case 'object': return `Object ${short(String(it.model || '').replace(/^0x/, ''), 8)}`;
+      case 'vehicle': return it.world ? 'World car' : it.ambient ? (it.parked ? 'Parked car' : 'Traffic car') : 'Player car';
+      case 'ped': return it.ambient ? 'Local' : 'Person';
+      case 'player': return (it.name || `Player ${it.id}`) + (it.you ? ' (you)' : '');
+      case 'atm': return 'ATM';
+      case 'pump': return it.kind === 'ev' ? 'Charging point' : it.kind === 'boat' ? 'Marina pump' : 'Fuel pump';
+      case 'hit': return it.entity ? 'Aimed entity' : 'Aimed point';
+    }
+    return it.cat;
+  }
+  function fdSub(it) {
+    switch (it.cat) {
+      case 'door': return `${esc(it.id)} <span>· ${it.locked === true ? 'game: locked' : it.locked === false ? 'game: unlocked' : ''}${it.closed === false ? ' · open' : ''}</span>`;
+      case 'object': case 'atm': case 'pump': return esc(it.model || it.id);
+      case 'vehicle': case 'ped': return `#${esc(it.id)} · ${esc(short(it.model, 16))}${it.driving ? ' <span>· driving</span>' : ''}${it.seated ? ` <span>· ${it.seated} in it</span>` : ''}`;
+      case 'player': return `#${esc(it.id)}${it.zone != null ? ` <span>· zone ${esc(it.zone)}</span>` : ''}`;
+      case 'hit': return esc(it.entity || `${f3(it.x)}, ${f3(it.y)}, ${f3(it.z)}`);
+    }
+    return '';
+  }
+
+  function fdShown() {
+    const q = fd.q.trim().toLowerCase();
+    return fdItems().filter((it) => {
+      if (fd.cat !== 'all' && it.cat !== fd.cat) return false;
+      if (!q) return true;
+      return [it.id, it.model, it.name, it.entity, it.owner_name, fdTitle(it)].some((v) => v != null && String(v).toLowerCase().includes(q));
+    }).sort((a, b) => (a.cat === 'hit') - (b.cat === 'hit') ? (b.cat === 'hit') - (a.cat === 'hit') : (a.distance ?? 1e9) - (b.distance ?? 1e9));
+  }
+
+  function renderFinder() {
+    const all = fdItems();
+    const counts = {};
+    for (const it of all) counts[it.cat] = (counts[it.cat] || 0) + 1;
+    $('#f-cats').innerHTML = `<button class="chip all ${fd.cat === 'all' ? 'on' : ''}" data-cat="all">All <em>${all.length}</em></button>` +
+      Object.entries(CATS).filter(([k]) => counts[k] || (!all.length && k !== 'hit') || fd.cat === k).map(([k, [label, c]]) =>
+        `<button class="chip ${fd.cat === k ? 'on' : ''}" data-cat="${k}" style="--c:${c}"><i></i>${label} <em>${counts[k] || 0}</em></button>`).join('');
+    paintFinderRadar();
+    renderFinderList();
+    renderFinderDetail();
+  }
+
+  function paintFinderRadar() {
+    const R = +$('#f-radius').value || 15;
+    $('#f-range').textContent = `${R} m`;
+    const here = fd.here;
+    const h = here && typeof here.heading === 'number' ? here.heading * Math.PI / 180 : 0;
+    const shown = new Set(fdShown().map(keyOf));
+    const all = fdItems().filter((it) => typeof it.x === 'number');
+    $('#f-blips').innerHTML = all.map((it, i) => {
+      let rx = 0, ry = 0;
+      if (here) {
+        const dx = it.x - here.x, dy = it.y - here.y;
+        const fwd = dx * -Math.sin(h) + dy * Math.cos(h);
+        const right = dx * Math.cos(h) + dy * Math.sin(h);
+        rx = clamp(right / R, -1, 1); ry = clamp(-fwd / R, -1, 1);
+      }
+      const k = keyOf(it);
+      const sel = fd.sel === k;
+      const c = CATS[it.cat] ? CATS[it.cat][1] : '#fff';
+      const cls = [it.cat, it.cat === 'object' ? 'small' : '', sel ? 'sel' : '', shown.has(k) ? '' : 'dim'].join(' ');
+      return `<div class="fb ${cls}" data-k="${esc(k)}" style="--i:${Math.min(i, 80)};--c:${c};left:${50 + rx * 46}%;top:${50 + ry * 46}%"><i></i>${sel ? `<b>${esc(fdTitle(it))}</b>` : ''}</div>`;
+    }).join('');
+  }
+
+  function renderFinderList() {
+    const box = $('#f-list');
+    const shown = fdShown();
+    const total = fdItems().length;
+    $('#f-count').textContent = fd.scanned || total ? `· ${shown.length}${shown.length !== total ? ` of ${total}` : ''}` : '';
+    if (!fd.scanned && !total) return;
+    if (!shown.length) {
+      box.innerHTML = `<div class="empty-state small"><svg><use href="#i-search"/></svg><p>${total ? 'Nothing matches. Try another filter.' : 'Nothing found in range. Walk closer or widen the range.'}</p></div>`;
+      return;
+    }
+    const notes = [];
+    if (fd.notes.doors === 'old') notes.push('This FasterMP build can’t list doors.');
+    if (fd.notes.objects === 'old') notes.push('This FasterMP build can’t list map objects.');
+    if (fd.notes.objects_total > 300 && (fd.cat === 'all' || fd.cat === 'object')) notes.push(`Showing the nearest 300 of ${fd.notes.objects_total} objects.`);
+    if (fd.serverNote === 'nopos') notes.push('The server doesn’t know where you are yet, so no cars or players.');
+    box.innerHTML = shown.slice(0, LIST_MOST).map((it, i) => {
+      const [, c, icon] = CATS[it.cat] || ['', '#fff', 'i-target'];
+      const k = keyOf(it);
+      return `<div class="f-row ${fd.sel === k ? 'sel' : ''}" data-k="${esc(k)}" style="--i:${i};--c:${c}">
+        <div class="f-ico">${ICON(icon)}</div>
+        <div style="min-width:0"><div class="f-name">${esc(fdTitle(it))}</div><div class="f-sub">${fdSub(it)}</div></div>
+        <div class="f-dist">${typeof it.distance === 'number' ? it.distance.toFixed(1) + 'm' : ''}</div>
+      </div>`;
+    }).join('') + (shown.length > LIST_MOST ? `<div class="f-more">${shown.length - LIST_MOST} more. Search or filter to narrow it.</div>` : '')
+      + notes.map((n) => `<div class="f-more">${esc(n)}</div>`).join('');
+  }
+
+  function fdFields(it) {
+    const out = [];
+    const add = (label, value, wide) => { if (value !== undefined && value !== null && value !== '') out.push([label, String(value), wide]); };
+    if (it.cat === 'hit') {
+      add('Entity', it.entity || 'none: the ground or a building', true);
+    } else if (it.cat === 'door') {
+      add('Door id', it.id, true);
+    } else if (it.cat === 'vehicle' || it.cat === 'ped' || it.cat === 'player') {
+      add(it.cat === 'player' ? 'Player id' : 'Object id', it.id);
+    }
+    add('Model', it.model, it.cat === 'object' || it.cat === 'atm' || it.cat === 'pump');
+    add('Position', `${f3(it.x)}, ${f3(it.y)}, ${f3(it.z)}`, true);
+    if (typeof it.heading === 'number') add('Heading', it.heading.toFixed(1) + '°');
+    if (typeof it.distance === 'number') add('Distance', it.distance.toFixed(2) + ' m');
+    if (it.cat === 'door') { add('Game lock', it.locked === true ? 'locked' : it.locked === false ? 'unlocked' : 'unknown'); add('Closed', it.closed === true ? 'yes' : it.closed === false ? 'no' : 'unknown'); }
+    if (it.cat === 'object' && it.kind != null) add('Kind', it.kind);
+    if (it.cat === 'pump') add('Kind', it.kind);
+    if (it.cat === 'vehicle' || it.cat === 'ped') {
+      add('Made by', it.world ? 'a resource (world car)' : it.ambient ? 'the game' : 'a player or script');
+      if (it.owner_name) add('Runs on', `${it.owner_name} (#${it.owner})`);
+      if (it.cat === 'vehicle') add('State', it.parked ? 'parked' : it.driving ? 'driven' : 'standing');
+      if (it.seated) add('Seated', it.seated);
+    }
+    if (it.zone != null) add('Zone', it.zone);
+    if (it.normal) add('Surface faces', `${f3(it.normal.x)}, ${f3(it.normal.y)}, ${f3(it.normal.z)}`, true);
+    return out;
+  }
+
+  function luau(it) {
+    const q = (v) => JSON.stringify(String(v));
+    const parts = [`kind = ${q(it.cat)}`];
+    const id = it.cat === 'hit' ? it.entity : it.id;
+    if (id != null && id !== '') parts.push(/^\d+$/.test(String(id)) && it.cat !== 'door' ? `id = ${id}` : `id = ${q(id)}`);
+    if (it.model) parts.push(`model = ${q(it.model)}`);
+    parts.push(`x = ${f3(it.x)}, y = ${f3(it.y)}, z = ${f3(it.z)}`);
+    if (typeof it.heading === 'number') parts.push(`heading = ${it.heading.toFixed(1)}`);
+    return `{ ${parts.join(', ')} }`;
+  }
+
+  function renderFinderDetail() {
+    const box = $('#f-detail');
+    const it = fdItems().find((x) => keyOf(x) === fd.sel);
+    if (!it) { box.hidden = true; return; }
+    const [label, c, icon] = CATS[it.cat] || ['', '#fff', 'i-target'];
+    const used = it.cat === 'door' && usedHashes().get(it.id);
+    box.style.setProperty('--c', c);
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="fd-head">
+        <div class="f-ico">${ICON(icon)}</div>
+        <div><div class="fd-cat">${esc(label.replace(/s$/, ''))}</div><div class="fd-title">${esc(fdTitle(it))}</div></div>
+        <button class="close-btn small" data-fd="close" title="Close">${ICON('i-x')}</button>
+      </div>
+      <div class="fd-grid">${fdFields(it).map(([l, v, wide]) => `
+        <div class="fd-cell ${wide ? 'wide' : ''}"><div><small>${esc(l)}</small><code>${esc(v)}</code></div><button class="copy" data-copy="${esc(v)}" title="Copy">${ICON('i-copy')}</button></div>`).join('')}
+      </div>
+      <div class="fd-actions">
+        <button class="ghost-btn" data-fd="luau">${ICON('i-copy')}Copy as Luau</button>
+        <button class="ghost-btn" data-fd="vec">${ICON('i-copy')}Copy x, y, z</button>
+        <button class="ghost-btn" data-fd="mark">${ICON('i-pin')}Show in the world</button>
+        ${it.cat === 'door' ? (used ? `<button class="ghost-btn" disabled>In “${esc(used.name)}”</button>` : `<button class="mint-btn" data-fd="door">${ICON('i-plus')}Make it a door</button>`) : ''}
+      </div>`;
+  }
+
+  async function copyText(text, btn) {
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { /* fall back below */ }
+    if (!ok) {
+      const t = document.createElement('textarea');
+      t.value = text; t.style.cssText = 'position:fixed;opacity:0;left:-9999px';
+      document.body.appendChild(t); t.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      t.remove();
+    }
+    if (ok) {
+      Sound.play('beep');
+      if (btn) { btn.classList.add('done'); setTimeout(() => btn.classList.remove('done'), 900); }
+      toast('info', 'Copied.', 1400);
+    } else {
+      Sound.play('deny');
+      toast('error', 'This game’s browser won’t copy. Select the text and press Ctrl+C.', 4200);
+    }
+  }
+
+  function markFinder() {
+    const it = fdItems().find((x) => keyOf(x) === fd.sel);
+    post('mark', { marks: it ? [{ x: it.x, y: it.y, z: it.z, selected: true, text: `● ${fdTitle(it)}` }] : [] });
+  }
+
+  function fdSelect(k) {
+    fd.sel = fd.sel === k ? null : k;
+    Sound.play(fd.sel ? 'beep' : 'tick');
+    paintFinderRadar();
+    $$('#f-list .f-row').forEach((r) => r.classList.toggle('sel', r.dataset.k === fd.sel));
+    renderFinderDetail();
+    markFinder();
+  }
+
+  async function findScan() {
+    const radar = $('#f-radar');
+    radar.classList.add('scanning');
+    Sound.play('open');
+    const radius = +$('#f-radius').value;
+    const [here, res] = await Promise.all([post('here'), post('find', { radius })]);
+    setTimeout(() => radar.classList.remove('scanning'), 700);
+    if (here && here.ok) fd.here = here;
+    if (!res || !res.ok) {
+      toast('error', res && res.reason === 'nopos' ? 'Couldn’t read where you are. Try again in a second.' : 'The scan didn’t run. Try again.', 4200);
+      return;
+    }
+    fd.scanned = true;
+    fd.local = arr(res.items);
+    fd.notes = res.notes && typeof res.notes === 'object' ? res.notes : {};
+    if (fd.sel && !fdItems().some((x) => keyOf(x) === fd.sel)) fd.sel = null;
+    renderFinder();
+  }
+
+  function onFound(m) {
+    if (m.status === 'busy') return;
+    fd.serverNote = m.status;
+    fd.server = arr(m.items);
+    if (ed.view === 'finder') renderFinder();
+    const n = fdItems().length;
+    toast('info', `${n} thing${n === 1 ? '' : 's'} found.`, 1800);
+  }
+
+  // Aim mode
+  function aimRows(hit) {
+    if (!hit) return `<span>Looking at</span><code>nothing in ${'120'} m</code>`;
+    return `<span>Entity</span><code class="${hit.entity ? 'hot' : ''}">${esc(hit.entity || 'none (ground, building)')}</code>
+      <span>Point</span><code>${f3(hit.x)}, ${f3(hit.y)}, ${f3(hit.z)}</code>
+      <span>Distance</span><code>${typeof hit.distance === 'number' ? hit.distance.toFixed(1) + ' m' : '—'}</code>`;
+  }
+  async function aimStart() {
+    const res = await post('aim', { on: true });
+    if (!res || !res.ok) {
+      Sound.play('deny');
+      return toast('error', res && res.reason === 'old' ? 'This FasterMP build can’t aim yet (it needs camera.get and world.raycast).' : 'Aim mode didn’t start.', 4600);
+    }
+    $('#aim-key').textContent = String(res.key || KEY.use || 'E').toUpperCase();
+    $('#aim-rows').innerHTML = aimRows(null);
+    $('#aim-title').textContent = 'Look at anything';
+    $('#aim').hidden = false;
+    $('#aim').classList.remove('locked');
+    $('#editor').classList.add('aside');
+    Sound.play('open');
+  }
+  function onAim(hit) {
+    if ($('#aim').hidden) return;
+    $('#aim').classList.toggle('locked', !!(hit && hit.entity));
+    $('#aim-title').textContent = hit && hit.entity ? 'Entity in sight' : hit ? 'A surface' : 'Look at anything';
+    $('#aim-rows').innerHTML = aimRows(hit || null);
+  }
+  function onAimTake(m) {
+    $('#aim').hidden = true;
+    $('#editor').classList.remove('aside');
+    if (m.cancelled || !m.hit) { if (!m.cancelled) toast('info', 'Nothing there to take.', 2000); return; }
+    const hit = Object.assign({ cat: 'hit', id: m.hit.entity || `${m.hit.x},${m.hit.y}` }, m.hit);
+    fd.hits = [hit].concat(fd.hits.filter((h) => keyOf(h) !== keyOf(hit))).slice(0, 5);
+    const near = arr(m.near);
+    for (const it of near) if (!fd.local.some((x) => keyOf(x) === keyOf(it))) fd.local.push(it);
+    fd.scanned = true;
+    fd.sel = keyOf(hit);
+    if (fd.cat !== 'all' && fd.cat !== 'hit') fd.cat = 'all';
+    setView('finder', true);
+    renderFinder();
+    markFinder();
+    Sound.play('pin');
+    if (near.length) toast('info', `Also there: ${near.length} door${near.length === 1 ? '' : 's'} or object${near.length === 1 ? '' : 's'}.`, 2600);
+  }
+
+  function finderDoor(it) {
+    if (!ed.scan.some((d) => d.hash === it.id)) {
+      ed.scan.push({ hash: it.id, x: it.x, y: it.y, z: it.z, distance: it.distance || 0, locked: it.locked, closed: it.closed });
+    }
+    if (fd.here) ed.here = fd.here;
+    setView('scan');
+    if (!ed.sel.some((s) => s.hash === it.id)) toggleSel(it.id);
+  }
+
+  function wireFinder() {
+    const r = $('#f-radius');
+    const paintR = () => { $('#f-radius-v').textContent = `${r.value} m`; setRange(r, r.value); paintFinderRadar(); };
+    r.addEventListener('input', paintR);
+    paintR();
+    $('#f-scan').addEventListener('click', findScan);
+    $('#f-aim').addEventListener('click', aimStart);
+    $('#f-search').addEventListener('input', (e) => { fd.q = e.target.value; paintFinderRadar(); renderFinderList(); });
+    $('#f-cats').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-cat]');
+      if (!b) return;
+      fd.cat = b.dataset.cat;
+      Sound.play('tick');
+      renderFinder();
+    });
+    const pick = (e) => { const el = e.target.closest('[data-k]'); if (el) fdSelect(el.dataset.k); };
+    $('#f-list').addEventListener('click', pick);
+    $('#f-blips').addEventListener('click', pick);
+    $('#f-detail').addEventListener('click', (e) => {
+      const c = e.target.closest('[data-copy]');
+      if (c) return copyText(c.dataset.copy, c);
+      const b = e.target.closest('[data-fd]');
+      if (!b) return;
+      const it = fdItems().find((x) => keyOf(x) === fd.sel);
+      if (b.dataset.fd === 'close') return fdSelect(fd.sel);
+      if (!it) return;
+      if (b.dataset.fd === 'luau') copyText(luau(it), b);
+      if (b.dataset.fd === 'vec') copyText(`${f3(it.x)}, ${f3(it.y)}, ${f3(it.z)}`, b);
+      if (b.dataset.fd === 'mark') { markFinder(); toast('info', 'Marked in the world.', 1600); }
+      if (b.dataset.fd === 'door') finderDoor(it);
+    });
+  }
+
+  /* ---------------- windows you can move
+   * Drag a window by its grip (or the editor by its header). Where it
+   * sits is kept in this game's browser storage; double-click the grip
+   * to put it back. */
+  const Move = {
+    pos: (() => { try { return JSON.parse(localStorage.getItem('pdl-pos') || '{}') || {}; } catch (e) { return {}; } })(),
+    save() { try { localStorage.setItem('pdl-pos', JSON.stringify(this.pos)); } catch (e) { /* no storage: it stays for this session */ } },
+    el(name) { return $(`.movable[data-movable="${name}"]`); },
+    apply(name) {
+      const el = this.el(name);
+      if (!el) return;
+      const p = this.pos[name] || { x: 0, y: 0 };
+      el.style.setProperty('--dx', `${p.x}px`);
+      el.style.setProperty('--dy', `${p.y}px`);
+      this.paintReset();
+    },
+    // Keep at least a strip of it on screen, whatever the window size.
+    fit(name) {
+      const el = this.el(name);
+      const p = this.pos[name];
+      if (!el || !p || el.offsetParent === null) return;
+      const r = el.getBoundingClientRect();
+      const keep = 90;
+      let nx = p.x, ny = p.y;
+      if (r.right < keep) nx += keep - r.right;
+      if (r.left > innerWidth - keep) nx -= r.left - (innerWidth - keep);
+      if (r.top < 0) ny -= r.top;
+      if (r.top > innerHeight - 60) ny -= r.top - (innerHeight - 60);
+      if (nx !== p.x || ny !== p.y) { p.x = Math.round(nx); p.y = Math.round(ny); this.apply(name); this.save(); }
+    },
+    reset(name) {
+      for (const n of name ? [name] : Object.keys(this.pos)) { delete this.pos[n]; this.apply(n); }
+      this.save();
+      this.paintReset();
+      Sound.play('tick');
+    },
+    paintReset() {
+      const b = $('#reset-pos');
+      if (b) b.hidden = !Object.values(this.pos).some((p) => p && (p.x || p.y));
+    },
+    start(name, e) {
+      const el = this.el(name);
+      if (!el || e.button !== 0) return;
+      e.preventDefault();
+      const from = { x: e.clientX, y: e.clientY };
+      const p0 = Object.assign({ x: 0, y: 0 }, this.pos[name]);
+      el.classList.add('dragging');
+      const move = (ev) => {
+        this.pos[name] = { x: Math.round(p0.x + ev.clientX - from.x), y: Math.round(p0.y + ev.clientY - from.y) };
+        this.apply(name);
+      };
+      const up = () => {
+        el.classList.remove('dragging');
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        this.fit(name);
+        this.save();
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    },
+    wire() {
+      for (const el of $$('.movable')) this.apply(el.dataset.movable);
+      document.addEventListener('pointerdown', (e) => {
+        const g = e.target.closest('[data-move]');
+        if (g) return this.start(g.dataset.move, e);
+        // The editor's header moves it too, but not its buttons.
+        const top = e.target.closest('.top');
+        if (top && !e.target.closest('button, input, a')) this.start('editor', e);
+      });
+      document.addEventListener('dblclick', (e) => {
+        const g = e.target.closest('[data-move]');
+        if (g) return this.reset(g.dataset.move);
+        if (e.target.closest('.top') && !e.target.closest('button, input, a')) this.reset('editor');
+      });
+      $('#reset-pos').addEventListener('click', () => this.reset());
+      addEventListener('resize', () => Object.keys(this.pos).forEach((n) => this.fit(n)));
+    },
+  };
 
   /* ---------------- drawer */
   const blank = () => ({
@@ -845,6 +1270,8 @@
 
   /* ------------------------------------------------------------ wiring */
   function closeAll(silent) {
+    $('#aim').hidden = true;
+    $('#editor').classList.remove('aside');
     $('#keypad').hidden = true;
     if (pk.on) { pk.on = false; cancelAnimationFrame(pk.raf); }
     $('#pick').hidden = true;
@@ -863,6 +1290,8 @@
     buildTicks();
     buildPickers();
     paintSoundButton();
+    wireFinder();
+    Move.wire();
 
     $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); });
     $('#close-btn').addEventListener('click', () => post('close'));
@@ -1043,14 +1472,17 @@
           toast(m.kind, m.text, m.ms || 3800);
           if (m.kind === 'denied' || m.kind === 'error') Sound.play('deny');
           break;
-        case 'keypad': openKeypad(m); break;
+        case 'keypad': openKeypad(m); requestAnimationFrame(() => Move.fit('keypad')); break;
         case 'keypad_result': keypadResult(m); break;
-        case 'pick': openPick(m); break;
+        case 'pick': openPick(m); requestAnimationFrame(() => Move.fit('pick')); break;
         case 'editor':
           if (m.status === 'open' || $('#editor').hidden) openEditor(m.data);
           editorReply(m);
           break;
         case 'logs': ed.logs = arr(m.rows); renderLogs(); break;
+        case 'found': onFound(m); break;
+        case 'aim': onAim(m.hit); break;
+        case 'aim_take': onAimTake(m); break;
         case 'close': closeAll(false); break;
       }
     } catch (err) {
@@ -1065,6 +1497,34 @@
   function demoPost(name, data) {
     if (name === 'close') { closeAll(false); return {}; }
     if (name === 'here') return { ok: true, x: 100, y: 200, z: 30, heading: 20 };
+    if (name === 'find') {
+      const R = data.radius || 15;
+      let seed = 7;
+      const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const objs = [];
+      for (let i = 0; i < 46; i++) {
+        const a = rnd() * Math.PI * 2, d = 1.5 + rnd() * (R - 1.5);
+        const model = '0x' + Array.from({ length: 16 }, () => '0123456789abcdef'[(rnd() * 16) | 0]).join('');
+        objs.push({ cat: 'object', id: model, model, kind: 12, x: 100 + Math.cos(a) * d, y: 200 + Math.sin(a) * d, z: 30 + rnd() * 2, distance: d });
+      }
+      setTimeout(() => window.postMessage({ type: 'found', status: 'ok', items: [
+        { cat: 'player', id: '1', name: 'Admin Kai', you: true, x: 100, y: 200, z: 30, distance: 0, heading: 20, zone: 0 },
+        { cat: 'player', id: '4', name: 'Officer Vale', x: 104.2, y: 207.9, z: 30.1, distance: 8.9, heading: 270, zone: 0 },
+        { cat: 'vehicle', id: '311', model: '9c1f0e2b7a64d815', x: 92.4, y: 205.1, z: 30.2, distance: 9.2, heading: 88.5, ambient: true, parked: true, seated: 0 },
+        { cat: 'vehicle', id: '342', model: '51a6e0c3b9d27f04', x: 108.7, y: 193.3, z: 30.3, distance: 11.0, heading: 181.2, owner: 4, owner_name: 'Officer Vale', driving: false, seated: 1 },
+        { cat: 'vehicle', id: '355', model: 'e07b4c1d92af3368', x: 95.1, y: 189.6, z: 30.1, distance: 11.5, heading: 2.4, world: true, parked: true, seated: 0 },
+        { cat: 'ped', id: '318', model: '7f02a9c4e15b6d30', x: 97.3, y: 196.2, z: 30, distance: 4.7, heading: 140, ambient: true },
+        { cat: 'ped', id: '327', model: 'a2c9e471f0b35d18', x: 106.2, y: 202.8, z: 30, distance: 6.8, heading: 300, ambient: true },
+      ].filter((x) => x.distance <= R) }, '*'), 260);
+      return { ok: true, notes: { objects_total: objs.length }, items: [
+        { cat: 'door', id: '6812ab5a722ab8ad', x: 101.2, y: 201.6, z: 30, distance: 2.04, locked: false, closed: true },
+        { cat: 'door', id: '6812ab5a722ab8ae', x: 102.6, y: 201.3, z: 30, distance: 2.9, locked: false, closed: true },
+        { cat: 'door', id: 'a4c09f11e0b2d377', x: 96.5, y: 203.1, z: 30, distance: 4.7, locked: true, closed: true },
+        { cat: 'atm', id: '0x2b6a91f0d4c3e857', model: '0x2b6a91f0d4c3e857', x: 103.5, y: 197.2, z: 30, distance: 4.5 },
+        { cat: 'pump', id: '0x5e19c7a03b2d48f6', model: '0x5e19c7a03b2d48f6', kind: 'car', x: 91.2, y: 198.4, z: 30, distance: 8.95 },
+      ].concat(objs) };
+    }
+    if (name === 'aim') return { ok: true, key: 'E' };
     if (name === 'scan') return { ok: true, doors: [
       { hash: '6812ab5a722ab8ad', x: 101.2, y: 201.6, z: 30, distance: 2.04, locked: false, closed: true },
       { hash: '6812ab5a722ab8ae', x: 102.6, y: 201.3, z: 30, distance: 2.9, locked: false, closed: true },
@@ -1140,6 +1600,21 @@
       if (mode === 'drawer') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => openDrawer(data.doors[3]), 300); }
       if (mode === 'scan') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => { setView('scan'); doScan().then(() => { toggleSel('a4c09f11e0b2d377'); toggleSel('1b77e0c9d2aa0f45'); }); }, 300); }
       if (mode === 'groups' || mode === 'logs') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => setView(mode), 300); }
+      if (mode === 'finder' || mode === 'finderdoor') {
+        window.postMessage({ type: 'editor', data, status: 'open' }, '*');
+        setTimeout(() => { setView('finder'); findScan().then(() => setTimeout(() => {
+          const v = fdItems().find((x) => x.cat === (mode === 'finder' ? 'vehicle' : 'door') && (mode === 'finder' ? x.owner : true));
+          if (v) fdSelect(keyOf(v));
+        }, 500)); }, 300);
+      }
+      if (mode === 'aim') {
+        window.postMessage({ type: 'editor', data, status: 'open' }, '*');
+        setTimeout(() => { setView('finder'); aimStart().then(() => window.postMessage({ type: 'aim', hit: { x: 112.418, y: 206.093, z: 31.27, distance: 13.6, entity: '0000000000000000a3f19c2e7b5d0481' } }, '*')); }, 300);
+      }
+      if (mode === 'moved') {
+        Move.pos.editor = { x: 120, y: 40 }; Move.apply('editor');
+        window.postMessage({ type: 'editor', data, status: 'open' }, '*');
+      }
       if (mode === 'keypad') window.postMessage({ type: 'keypad', id: 5, name: 'Records Room', locked: true }, '*');
       if (mode === 'pick') window.postMessage({ type: 'pick', id: 4, token: 'demo', name: 'Vault', pins: 4, zone: 34 }, '*');
     }, 60);
