@@ -595,9 +595,10 @@
     setTimeout(() => radar.classList.remove('scanning'), 600);
     if (here && here.ok) ed.here = here;
     if (!res || !res.ok) {
-      toast('error', res && res.reason === 'old'
-        ? 'This FasterMP build can’t list doors yet. Type the id from doorprobe below.'
-        : 'No doors found here. Walk closer and scan again.', 5200);
+      if (res && res.reason === 'old') $('#manual-id').focus();
+      toast(res && res.reason === 'old' ? 'info' : 'error', res && res.reason === 'old'
+        ? 'Scanning needs a newer FasterMP. For now: stand at the door, press F9, type doorprobe, and paste the 16-digit id in the box below.'
+        : 'No doors found here. Walk closer and scan again.', res && res.reason === 'old' ? 9000 : 5200);
       return;
     }
     const manual = ed.scan.filter((d) => d.manual);
@@ -609,7 +610,10 @@
   }
 
   async function addManual() {
-    const v = $('#manual-id').value.trim().toLowerCase();
+    // Takes a bare id, 0x and all, or a whole doorprobe line ("1.23m id=6812ab5a722ab8ad ...").
+    const raw = $('#manual-id').value.trim().toLowerCase();
+    const m = raw.match(/id=(?:0x)?([0-9a-f]{16})\b/) || raw.match(/^(?:0x)?([0-9a-f]{16})$/) || raw.match(/\b(?:0x)?([0-9a-f]{16})\b/);
+    const v = m ? m[1] : raw;
     if (!/^[0-9a-f]{16}$/.test(v)) { Sound.play('deny'); return toast('denied', 'A door id is 16 hex digits, as doorprobe shows it.'); }
     if (ed.scan.some((d) => d.hash === v)) return toggleSel(v);
     const here = await post('here');

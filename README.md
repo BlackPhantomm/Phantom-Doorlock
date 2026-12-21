@@ -79,8 +79,9 @@ From the real page, with demo data. In the game, the game is behind it.
 - **XEL** for jobs, gangs and items. Without XEL the doorlock
   still works with players, aces, passcodes and admins
 - For the radar scan: a FasterMP build with `world.doors`.
-  On an older build the editor says so and you type the id from
-  the F9 console's `doorprobe` instead
+  On an older build: stand at the door, press F9, type
+  `doorprobe`, and paste the id (or the whole line) into the box
+  under the radar
 
 ## The entity finder
 
@@ -163,7 +164,7 @@ alerts, the items Phantom Doorlock adds to XEL (`lockpick`,
 
 ## Honest status
 
-v1.1.0. The server side was tested against a real FasterMP server
+v1.1.1. The server side was tested against a real FasterMP server
 with XEL and scripted players (access, passcodes, lockouts,
 auto-lock, groups, lockpicks, bad input, restarts, the entity
 finder's server side). The whole UI was driven in a browser,
