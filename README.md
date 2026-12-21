@@ -4,6 +4,8 @@
 set up in the game with a radar, and a UI that looks the part.**
 Created by BlckPhantom
 
+![Phantom Doorlock: the editor, entity finder, keypad, lockpick and door prompts](docs/showcase.jpg)
+
 Walk up to a door, open `/doorlock`, hit Scan and the radar
 shows every game door around you. Pick one (or up to four for
 double doors and gates), say who gets in, save. From then on the
@@ -56,6 +58,18 @@ through. People with access press E and it opens.
 - The server decides everything. The game only asks. Keys and
   passcodes never leave the server, players' games never see
   who has access, and the editor checks every value it gets
+
+## Screenshots
+
+From the real page, with demo data. In the game, the game is behind it.
+
+| The door list | Entity finder | Aim mode |
+|---|---|---|
+| ![The door list](docs/screenshots/door-editor.jpg) | ![Entity finder](docs/screenshots/entity-finder.jpg) | ![Aim mode](docs/screenshots/aim-mode.jpg) |
+| Door settings | Scanning for doors | Keypad |
+| ![Door settings](docs/screenshots/door-settings.jpg) | ![Scanning for doors](docs/screenshots/scan-doors.jpg) | ![Keypad](docs/screenshots/keypad.jpg) |
+| Lockpick | Door icons and alerts | A window moved aside |
+| ![Lockpick](docs/screenshots/lockpick.jpg) | ![Door icons and alerts](docs/screenshots/door-icons.jpg) | ![A window moved aside](docs/screenshots/moved-window.jpg) |
 
 ## Needs
 
