@@ -3,6 +3,13 @@
 -- /doorlock (admins), not here.
 -- Created by BlckPhantom
 Config = {
+    -- Other Phantom scripts. None is needed, this one works on its own.
+    -- true: work with it when it's on the server. false: ignore it.
+    phantom_scripts = {
+        inventory = true,    -- keycards and lockpicks as items
+        postal = true,       -- lockpick alerts give the nearest postal
+    },
+
     -- Keys. Any key name FasterMP recognises ("e", "g", "f"...).
     -- Controller players use A for the use key either way.
     use_key = "e",       -- lock, unlock or open the keypad
@@ -51,6 +58,7 @@ Config = {
         -- "alert" on is being picked. Empty = nobody.
         alert_jobs = { "police" },
         alert_text = "Someone is picking the lock at %s.",
+        alert_postal = " Postal %s.",   -- added when Phantom Postal runs
     },
 
     -- Items Phantom Doorlock adds to Phantom Inventory and XEL. Door

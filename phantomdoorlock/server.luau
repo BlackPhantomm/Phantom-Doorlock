@@ -208,14 +208,21 @@ end
 -- Items: Phantom Inventory or XEL (both optional)
 ----------------------------------------------------------------------
 
-local INV = "phantominventory"
+-- Other Phantom scripts, each optional: nil when it isn't running or is
+-- switched off in the config.
+local WITH = type(cfg.phantom_scripts) == "table" and cfg.phantom_scripts or {}
+local function ask(short, resource, ...)
+    if WITH[short] == false or not call then return nil end
+    return call(resource, ...)
+end
+local function inv(...) return ask("inventory", "phantominventory", ...) end
 
 -- Whose items count now: "inventory", "xel" or nil (nobody's).
 local function keeper()
     local from = cfg.items_from or "auto"
     -- isReady is false while it loads and nil when it isn't running. A
     -- loading inventory still counts, so nobody gets by without the item.
-    if from ~= "xel" and call and call(INV, "isReady") ~= nil then return "inventory" end
+    if from ~= "xel" and inv("isReady") ~= nil then return "inventory" end
     if from ~= "phantominventory" and xel() then return "xel" end
     return nil
 end
@@ -225,7 +232,7 @@ local function carried(source)
     local from = keeper()
     if from == "inventory" then
         local out = {}
-        for _, it in ipairs(call(INV, "getItems", source) or {}) do
+        for _, it in ipairs(inv("getItems", source) or {}) do
             out[it.name] = (out[it.name] or 0) + it.count
         end
         return out
@@ -236,7 +243,7 @@ end
 
 local function item_label(name)
     if keeper() == "inventory" then
-        local d = call(INV, "getItem", name)
+        local d = inv("getItem", name)
         return d and d.label or name
     end
     local x = xel()
@@ -247,7 +254,7 @@ end
 local function has_pick(source)
     local item = PICK.item
     local from = item and keeper()
-    if from == "inventory" then return call(INV, "hasItem", source, item) == true end
+    if from == "inventory" then return inv("hasItem", source, item) == true end
     local p = from == "xel" and xel_player(source)
     if p then return p:hasItem(item) end
     return true
@@ -257,7 +264,7 @@ end
 local function take_pick(source, done)
     local item = PICK.item
     local from = item and keeper()
-    if from == "inventory" then return done(call(INV, "removeItem", source, item, 1) == true) end
+    if from == "inventory" then return done(inv("removeItem", source, item, 1) == true) end
     local p = from == "xel" and xel_player(source)
     if not p then return done(false) end
     XEL.thread(function() done(p:removeItem(item, 1) and true or false) end)
@@ -582,6 +589,15 @@ local function difficulty(level)
     return table_[level] or table_.normal or { pins = 4, zone = 34 }
 end
 
+-- " Postal 1042." with Phantom Postal running, else nothing.
+local function near_postal(pos)
+    local best = ask("postal", "phantompostal", "nearest_postal", pos.x, pos.y)
+    local text = PICK.alert_postal or " Postal %s."
+    if type(best) ~= "table" or not best.code then return "" end
+    local ok, out = pcall(string.format, text, tostring(best.code))
+    return ok and out or ""
+end
+
 local function alert(d)
     local x = xel()
     if not x or not d.alert then return end
@@ -589,7 +605,7 @@ local function alert(d)
         for _, p in ipairs(x.getPlayersByJob(job, true)) do
             if p.source then
                 net.emit(p.source, EVENT .. "alert",
-                    string.format(PICK.alert_text or "Lockpick at %s", d.name), d.pos)
+                    string.format(PICK.alert_text or "Lockpick at %s", d.name) .. near_postal(d.pos), d.pos)
             end
         end
     end
@@ -689,7 +705,7 @@ local function catalogue()
     local from = keeper()
     out.items_from = from
     if from == "inventory" then
-        for name, label in pairs(call(INV, "listItems") or {}) do
+        for name, label in pairs(inv("listItems") or {}) do
             out.items[#out.items + 1] = { name = name, label = label }
         end
         table.sort(out.items, by_label)
@@ -1202,7 +1218,7 @@ local function pick_from_inventory(source)
         return false
     end
     -- The minigame needs the screen.
-    call(INV, "close", source)
+    inv("close", source)
     start_pick(source, d)
     return false
 end
@@ -1219,17 +1235,17 @@ local function key_from_inventory(source, item)
 end
 
 local function join_inventory()
-    if (cfg.items_from or "auto") == "xel" then return end
+    if (cfg.items_from or "auto") == "xel" or WITH.inventory == false then return end
     for _, it in ipairs(cfg.items or {}) do
         if type(it) == "table" and word(it.name) then
-            call(INV, "registerItem", it.name, {
+            inv("registerItem", it.name, {
                 label = it.label, weight = it.weight or 50, stack = it.stack, art = it.art,
                 rarity = it.rarity, info = it.description, fallback = true,
             })
-            if it.name ~= PICK.item then call(INV, "onUse", it.name, key_from_inventory) end
+            if it.name ~= PICK.item then inv("onUse", it.name, key_from_inventory) end
         end
     end
-    if PICK.item then call(INV, "onUse", PICK.item, pick_from_inventory) end
+    if PICK.item then inv("onUse", PICK.item, pick_from_inventory) end
     push_access_all()
 end
 
@@ -1294,7 +1310,7 @@ end)
 
 on("resource_started", function()
     reindex()
-    if call and call(INV, "isReady") then join_inventory() end
+    if inv("isReady") then join_inventory() end
     for _, d in ipairs(doors) do
         d.locked = d.start_locked ~= false and not d.hold
         apply(d)

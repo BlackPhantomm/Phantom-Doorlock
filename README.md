@@ -167,6 +167,19 @@ doorlock                     in the server console: list doors
 access to every door it covers, so a shop owner can open up in
 the morning without an admin.
 
+## Other Phantom scripts
+
+None of them is needed. This one works on its own, and works with the others
+when they are on the same server. `phantom_scripts` at the top of the config has
+a yes or no for each:
+
+| Script | What you get together |
+|---|---|
+| `inventory` | Keycards open doors. Lockpicks are needed, start from the inventory and can break |
+| `postal` | Lockpick alerts to the police say the nearest postal |
+
+`true` works with it when it runs, `false` ignores it. Start order doesn't matter.
+
 ## Config
 
 `phantomdoorlock/config.luau`: keys (`use_key`, `pick_key`), how
@@ -199,7 +212,7 @@ stays as it is), log size, and every text players read.
 
 ## Honest status
 
-v1.4.0. The server side was tested against a real FasterMP server
+v1.4.1. The server side was tested against a real FasterMP server
 (its `main` of 2026-12-22) with XEL 1.1.0, Phantom Inventory, both and scripted players (access, passcodes, lockouts,
 auto-lock, groups, lockpicks, bad input, restarts, held doors,
 the entity finder's server side). The whole UI was driven in a browser,
