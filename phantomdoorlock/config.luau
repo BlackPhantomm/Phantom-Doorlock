@@ -22,6 +22,10 @@ Config = {
     admin_ace = "phantomdoorlock.admin",
     xel_admin_permission = "command.doorlock",
 
+    -- Whose items open doors and pick locks: "phantominventory", "xel", or
+    -- "auto" (Phantom Inventory when it runs, XEL otherwise).
+    items_from = "auto",
+
     -- Passcodes: wrong tries before that player is locked out of
     -- that door's keypad, and for how long (seconds).
     passcode_tries = 5,
@@ -29,8 +33,9 @@ Config = {
 
     -- Lockpicking. Only on doors where the editor allows it.
     lockpick = {
-        -- XEL item a player must carry. nil = no item needed
-        -- (also what happens when XEL isn't running).
+        -- Item a player must carry. nil = no item needed (also what
+        -- happens when neither Phantom Inventory nor XEL runs). With
+        -- Phantom Inventory, using it by a door starts the pick too.
         item = "lockpick",
         -- Chance (0-1) the pick breaks on a failed try.
         break_chance = 0.35,
@@ -48,12 +53,17 @@ Config = {
         alert_text = "Someone is picking the lock at %s.",
     },
 
-    -- XEL items Phantom Doorlock adds when XEL runs. Door access can
-    -- use any item, these are just ready to go. Set to {} to add none.
+    -- Items Phantom Doorlock adds to Phantom Inventory and XEL. Door
+    -- access can use any item, these are just ready to go. Set to {} to
+    -- add none. An item of the same name in Phantom Inventory's own
+    -- config wins. With Phantom Inventory, using one of these by a door
+    -- it opens locks or unlocks that door.
     items = {
-        { name = "lockpick", label = "Lockpick", weight = 120,
+        { name = "lockpick", label = "Lockpick", weight = 120, stack = 10,
+          art = "pick", rarity = "uncommon",
           description = "Opens doors that let it. Can break." },
-        { name = "keycard", label = "Keycard", weight = 20,
+        { name = "keycard", label = "Keycard", weight = 20, stack = 5,
+          rarity = "uncommon",
           description = "A door keycard. Which doors depends on the server." },
     },
 
@@ -74,6 +84,8 @@ Config = {
         wrong_code = "Wrong code.",
         code_lockout = "Too many wrong codes. Try again in %ss.",
         need_item = "You need a %s.",
+        no_pick_door = "There's no lock to pick here.",
+        no_item_door = "That doesn't open anything here.",
         pick_cooldown = "Give it a moment before trying again.",
         pick_broke = "Your lockpick broke.",
         pick_failed = "The lock didn't give.",

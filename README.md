@@ -82,7 +82,11 @@ From the real page, with demo data. In the game, the game is behind it.
 - A FasterMP server with **`empty_world = true`** in
   `server.toml`. FasterMP only lets scripts hold doors locked in
   an empty world. XEL's ready-to-play pack already has it on
-- **XEL** for jobs, gangs and items. Without XEL the doorlock
+- **Phantom Inventory** or **XEL** for items (keycards, lockpicks).
+  With Phantom Inventory, using a keycard or lockpick from the
+  inventory or a hotkey works on the door you stand at. With both,
+  they share XEL's items. `items_from` in the config picks one
+- **XEL** for jobs and gangs. Without XEL the doorlock
   still works with players, aces, passcodes and admins
 - For the radar scan: a FasterMP build with `world.doors`.
   On an older build: stand at the door, press F9, type
@@ -168,8 +172,9 @@ the morning without an admin.
 `phantomdoorlock/config.luau`: keys (`use_key`, `pick_key`), how
 far icons show, passcode tries and lockout, lockpick item,
 break chance, cooldown, difficulty, which jobs get lockpick
-alerts, the items Phantom Doorlock adds to XEL (`lockpick`,
-`keycard`), log size, and every text players read.
+alerts, whose items count (`items_from`), the items Phantom
+Doorlock adds (`lockpick`, `keycard`; one that is there already
+stays as it is), log size, and every text players read.
 
 ## Limits
 
@@ -194,9 +199,8 @@ alerts, the items Phantom Doorlock adds to XEL (`lockpick`,
 
 ## Honest status
 
-v1.3.0. The server side was tested against a real FasterMP server
-(the p11.202 release, build 197)
-with XEL and scripted players (access, passcodes, lockouts,
+v1.4.0. The server side was tested against a real FasterMP server
+(its `main` of 2026-12-22) with XEL 1.1.0, Phantom Inventory, both and scripted players (access, passcodes, lockouts,
 auto-lock, groups, lockpicks, bad input, restarts, held doors,
 the entity finder's server side). The whole UI was driven in a browser,
 moving windows included. Not yet checked in the game itself:

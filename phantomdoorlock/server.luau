@@ -9,8 +9,8 @@
 -- doors, gates) that always lock together.
 --
 -- Access: everyone, server admins, permissions.txt aces, chosen
--- players, and with XEL running: jobs (with a lowest grade and
--- optionally on duty only), gangs and items (keycards). Passcodes
+-- players, items (keycards) from Phantom Inventory or XEL, and with XEL
+-- running: jobs (with a lowest grade and optionally on duty only) and gangs. Passcodes
 -- and lockpicks are other ways in for people without access.
 --
 -- Player keys are kept on the server only: clients, the editor
@@ -205,6 +205,65 @@ local function xel_player(source)
 end
 
 ----------------------------------------------------------------------
+-- Items: Phantom Inventory or XEL (both optional)
+----------------------------------------------------------------------
+
+local INV = "phantominventory"
+
+-- Whose items count now: "inventory", "xel" or nil (nobody's).
+local function keeper()
+    local from = cfg.items_from or "auto"
+    -- isReady is false while it loads and nil when it isn't running. A
+    -- loading inventory still counts, so nobody gets by without the item.
+    if from ~= "xel" and call and call(INV, "isReady") ~= nil then return "inventory" end
+    if from ~= "phantominventory" and xel() then return "xel" end
+    return nil
+end
+
+-- What a player carries, name -> count.
+local function carried(source)
+    local from = keeper()
+    if from == "inventory" then
+        local out = {}
+        for _, it in ipairs(call(INV, "getItems", source) or {}) do
+            out[it.name] = (out[it.name] or 0) + it.count
+        end
+        return out
+    end
+    local p = from == "xel" and xel_player(source)
+    return p and p.items or {}
+end
+
+local function item_label(name)
+    if keeper() == "inventory" then
+        local d = call(INV, "getItem", name)
+        return d and d.label or name
+    end
+    local x = xel()
+    return x and (x.shared.items[name] or {}).label or name
+end
+
+-- Whether the lockpick rule lets them try. No item system: no item needed.
+local function has_pick(source)
+    local item = PICK.item
+    local from = item and keeper()
+    if from == "inventory" then return call(INV, "hasItem", source, item) == true end
+    local p = from == "xel" and xel_player(source)
+    if p then return p:hasItem(item) end
+    return true
+end
+
+-- Takes one, then calls done(whether it was taken).
+local function take_pick(source, done)
+    local item = PICK.item
+    local from = item and keeper()
+    if from == "inventory" then return done(call(INV, "removeItem", source, item, 1) == true) end
+    local p = from == "xel" and xel_player(source)
+    if not p then return done(false) end
+    XEL.thread(function() done(p:removeItem(item, 1) and true or false) end)
+end
+
+----------------------------------------------------------------------
 -- Who may do what
 ----------------------------------------------------------------------
 
@@ -226,7 +285,8 @@ local function is_editor(source)
     return false
 end
 
-local function has_access(source, d)
+-- `items`: what they carry, when many doors are asked about at once.
+local function has_access(source, d, items)
     local a = d.access or {}
     if a.everyone then return true end
     if cfg.admins_open_all ~= false and is_admin(source) then return true end
@@ -254,8 +314,11 @@ local function has_access(source, d)
                 return true
             end
         end
-        for _, it in ipairs(a.items or {}) do
-            if p.items and (p.items[it.name] or 0) > 0 then return true end
+    end
+    if a.items and #a.items > 0 then
+        items = items or carried(source)
+        for _, it in ipairs(a.items) do
+            if (items[it.name] or 0) > 0 then return true end
         end
     end
     return false
@@ -322,8 +385,9 @@ local function push_access(source)
     local rec = player(source)
     if not rec then return end
     local mine, sig = {}, {}
+    local items = carried(source)
     for _, d in ipairs(doors) do
-        if has_access(source, d) then
+        if has_access(source, d, items) then
             mine[#mine + 1] = d.id
             sig[#sig + 1] = tostring(d.id)
         end
@@ -449,9 +513,7 @@ net.on(EVENT .. "hello", function(source)
     push_access(source)
 end)
 
-net.on(EVENT .. "use", function(source, id)
-    local d = door_for(source, id, true)
-    if not d then return end
+local function use_door(source, d)
     if not has_access(source, d) then
         result(source, "error", say("no_access"), d.id)
         return
@@ -463,6 +525,11 @@ net.on(EVENT .. "use", function(source, id)
     set_locked(d, not d.locked, source, "key")
     result(source, d.locked and "locked" or "unlocked",
         (d.locked and say("locked") or say("unlocked")) .. " · " .. d.name, d.id)
+end
+
+net.on(EVENT .. "use", function(source, id)
+    local d = door_for(source, id, true)
+    if d then use_door(source, d) end
 end)
 
 -- Passcodes. Wrong tries count per player and door.
@@ -505,8 +572,8 @@ end)
 
 -- Lockpicks. The game sends whether its minigame was won: that is a
 -- claim, so the server holds a ticket per try, wants it to take as
--- long as a person needs, keeps a cooldown, and (with XEL) wants the
--- item in their pockets before and after.
+-- long as a person needs, keeps a cooldown, and (with an inventory)
+-- wants the item in their pockets.
 local picks = {}
 local pick_wait = {}
 
@@ -528,20 +595,15 @@ local function alert(d)
     end
 end
 
-net.on(EVENT .. "pick_start", function(source, id)
-    local d = door_for(source, id, true)
-    if not d then return end
+local function start_pick(source, d)
     if not d.pick or not d.locked then return end
     local key = source .. ":" .. d.id
     if pick_wait[key] and now() < pick_wait[key] then
         result(source, "denied", say("pick_cooldown"), d.id)
         return
     end
-    local item = PICK.item
-    local p = xel_player(source)
-    if item and p and not p:hasItem(item) then
-        local label = (XEL.shared.items[item] or {}).label or item
-        result(source, "denied", say("need_item", label), d.id)
+    if not has_pick(source) then
+        result(source, "denied", say("need_item", item_label(PICK.item)), d.id)
         return
     end
     local level = d.pick_level or "normal"
@@ -552,6 +614,11 @@ net.on(EVENT .. "pick_start", function(source, id)
     net.emit(source, EVENT .. "pick_go", d.id, token, { pins = diff.pins, zone = diff.zone })
     alert(d)
     add_log(source, d, "lockpick started", "pick")
+end
+
+net.on(EVENT .. "pick_start", function(source, id)
+    local d = door_for(source, id, true)
+    if d then start_pick(source, d) end
 end)
 
 net.on(EVENT .. "pick_done", function(source, token, won)
@@ -568,15 +635,10 @@ net.on(EVENT .. "pick_done", function(source, token, won)
         result(source, "unlocked", say("pick_done"), d.id)
         return
     end
-    local item = PICK.item
-    local p = xel_player(source)
-    if item and p and math.random() < (num(PICK.break_chance, 0, 1) or 0) then
-        XEL.thread(function()
-            if p:removeItem(item, 1) then
-                result(source, "denied", say("pick_broke"), d.id)
-            end
+    if math.random() < (num(PICK.break_chance, 0, 1) or 0) then
+        return take_pick(source, function(taken)
+            result(source, "denied", say(taken and "pick_broke" or "pick_failed"), d.id)
         end)
-        return
     end
     result(source, "denied", say("pick_failed"), d.id)
 end)
@@ -623,6 +685,15 @@ end
 
 local function catalogue()
     local out = { jobs = {}, gangs = {}, items = {}, xel = false }
+    local by_label = function(a, b) return tostring(a.label) < tostring(b.label) end
+    local from = keeper()
+    out.items_from = from
+    if from == "inventory" then
+        for name, label in pairs(call(INV, "listItems") or {}) do
+            out.items[#out.items + 1] = { name = name, label = label }
+        end
+        table.sort(out.items, by_label)
+    end
     local x = xel()
     if not x then return out end
     out.xel = true
@@ -642,13 +713,14 @@ local function catalogue()
         table.sort(grades, function(a, b) return (tonumber(a.level) or 0) < (tonumber(b.level) or 0) end)
         out.gangs[#out.gangs + 1] = { name = name, label = g.label or name, grades = grades }
     end
-    for name, it in pairs(x.shared.items or {}) do
-        out.items[#out.items + 1] = { name = name, label = it.label or name }
+    if from == "xel" then
+        for name, it in pairs(x.shared.items or {}) do
+            out.items[#out.items + 1] = { name = name, label = it.label or name }
+        end
+        table.sort(out.items, by_label)
     end
-    local by_label = function(a, b) return tostring(a.label) < tostring(b.label) end
     table.sort(out.jobs, by_label)
     table.sort(out.gangs, by_label)
-    table.sort(out.items, by_label)
     return out
 end
 
@@ -1104,19 +1176,85 @@ end, {
 })
 
 ----------------------------------------------------------------------
+-- Phantom Inventory hooks
+----------------------------------------------------------------------
+
+-- The closest door they stand at that `fits`.
+local function closest(source, fits)
+    local rec = player(source)
+    if not rec or not rec.pos then return nil end
+    local best, best_d
+    for _, d in ipairs(doors) do
+        if near(source, d) and fits(d) then
+            local far = dist(rec.pos, d.pos)
+            if not best_d or far < best_d then best, best_d = d, far end
+        end
+    end
+    return best
+end
+
+-- Used from the inventory or a hotkey. Never uses the item up: a
+-- lockpick that breaks is taken when the try fails.
+local function pick_from_inventory(source)
+    local d = closest(source, function(d) return d.pick and d.locked end)
+    if not d then
+        result(source, "denied", say("no_pick_door"))
+        return false
+    end
+    -- The minigame needs the screen.
+    call(INV, "close", source)
+    start_pick(source, d)
+    return false
+end
+
+local function key_from_inventory(source, item)
+    local d = closest(source, function(d)
+        for _, it in ipairs(d.access and d.access.items or {}) do
+            if it.name == item.name then return true end
+        end
+        return false
+    end)
+    if d then use_door(source, d) else result(source, "denied", say("no_item_door")) end
+    return false
+end
+
+local function join_inventory()
+    if (cfg.items_from or "auto") == "xel" then return end
+    for _, it in ipairs(cfg.items or {}) do
+        if type(it) == "table" and word(it.name) then
+            call(INV, "registerItem", it.name, {
+                label = it.label, weight = it.weight or 50, stack = it.stack, art = it.art,
+                rarity = it.rarity, info = it.description, fallback = true,
+            })
+            if it.name ~= PICK.item then call(INV, "onUse", it.name, key_from_inventory) end
+        end
+    end
+    if PICK.item then call(INV, "onUse", PICK.item, pick_from_inventory) end
+    push_access_all()
+end
+
+on("phantominventory:ready", join_inventory)
+on("phantominventory:changed", function(source)
+    if keeper() == "inventory" then push_access(source) end
+end)
+
+----------------------------------------------------------------------
 -- XEL hooks
 ----------------------------------------------------------------------
 
 if XEL then
-    for _, it in ipairs(cfg.items or {}) do
-        if type(it) == "table" and word(it.name) then
-            XEL.registerItem(it.name, {
-                label = it.label or it.name, weight = it.weight or 50,
-                description = it.description,
-            })
+    XEL.on("ready", function()
+        for _, it in ipairs(cfg.items or {}) do
+            -- XEL's own item of a name (it has a lockpick) stays as it is.
+            if type(it) == "table" and word(it.name) and not XEL.shared.items[it.name] then
+                XEL.registerItem(it.name, {
+                    label = it.label or it.name, weight = it.weight or 50,
+                    description = it.description,
+                })
+            end
         end
-    end
-    XEL.on("ready", function() push_access_all() end)
+        push_access_all()
+    end)
     XEL.on("playerLoaded", function(p)
         if p.source then
             sent_access[p.source] = nil
@@ -1156,6 +1294,7 @@ end)
 
 on("resource_started", function()
     reindex()
+    if call and call(INV, "isReady") then join_inventory() end
     for _, d in ipairs(doors) do
         d.locked = d.start_locked ~= false and not d.hold
         apply(d)

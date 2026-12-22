@@ -406,7 +406,10 @@
     const st = $('#rail-status');
     st.classList.toggle('off', !ed.data.policy);
     st.querySelector('span').textContent = ed.data.policy ? 'Door policy online' : 'Needs empty world';
-    $('#xel-note').hidden = !!(ed.data.catalogue && ed.data.catalogue.xel);
+    const cat = ed.data.catalogue || {};
+    const off = cat.xel ? '' : cat.items_from ? 'jobs and gangs' : 'jobs, gangs and items';
+    $('#xel-note').hidden = !off;
+    $('#xel-note').textContent = off && `XEL isn't running, so ${off} can be typed but are only checked once it is${cat.items_from ? '' : ' (or Phantom Inventory, for items)'}.`;
 
     $('#stats').innerHTML = [
       ['', doors.length, 'doors'], ['rose', locked, 'locked now'],
