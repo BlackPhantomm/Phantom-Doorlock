@@ -10,6 +10,16 @@ Config = {
         postal = true,       -- lockpick alerts give the nearest postal
     },
 
+    -- With the Onyx framework: jobs, duty and gangs are Onyx's, a player on
+    -- a door's list is the character they play, and Onyx's log has the
+    -- door edits, holds, lockdowns and lockpicks. XEL's jobs and gangs
+    -- count when both run. Other scripts may lock and unlock doors when
+    -- you allow them: onyx allow my_shop doors
+    onyx = {
+        on = true,           -- false: ignore Onyx
+        staff = "admin",     -- the lowest rank that may open the door editor, false: none
+    },
+
     -- Keys. Any key name FasterMP recognises ("e", "g", "f"...).
     -- Controller players use A for the use key either way.
     use_key = "e",       -- lock, unlock or open the keypad
@@ -25,7 +35,8 @@ Config = {
     -- Who may open the door editor (/doorlock):
     -- server admins always, plus anyone the server's permissions.txt
     -- allows "phantomdoorlock.admin", plus, with XEL running, staff
-    -- whose group has this permission.
+    -- whose group has this permission, plus, with Onyx running, its
+    -- staff (see onyx above).
     admin_ace = "phantomdoorlock.admin",
     xel_admin_permission = "command.doorlock",
 
@@ -54,7 +65,7 @@ Config = {
             normal = { pins = 4, zone = 34 },
             hard = { pins = 5, zone = 24 },
         },
-        -- Tell these XEL jobs (on duty) when a door with
+        -- Tell these jobs of Onyx or XEL (on duty) when a door with
         -- "alert" on is being picked. Empty = nobody.
         alert_jobs = { "police" },
         alert_text = "Someone is picking the lock at %s.",

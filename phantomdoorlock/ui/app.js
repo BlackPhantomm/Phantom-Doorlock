@@ -407,9 +407,13 @@
     st.classList.toggle('off', !ed.data.policy);
     st.querySelector('span').textContent = ed.data.policy ? 'Door policy online' : 'Needs empty world';
     const cat = ed.data.catalogue || {};
-    const off = cat.xel ? '' : cat.items_from ? 'jobs and gangs' : 'jobs, gangs and items';
+    const off = cat.xel ? '' : cat.onyx ? (cat.items_from ? '' : 'items') : cat.items_from ? 'jobs and gangs' : 'jobs, gangs and items';
     $('#xel-note').hidden = !off;
-    $('#xel-note').textContent = off && `XEL isn't running, so ${off} can be typed but are only checked once it is${cat.items_from ? '' : ' (or Phantom Inventory, for items)'}.`;
+    $('#xel-note').textContent = off && (cat.onyx
+      ? "Phantom Inventory isn't running, so items can be typed but are only checked once it is."
+      : `Neither Onyx nor XEL is running, so ${off} can be typed but are only checked once one of them is${cat.items_from ? '' : ' (items: XEL or Phantom Inventory)'}.`);
+    $('#players-by').textContent = cat.onyx ? 'by the character they play' : 'by their account';
+    $('.picker[data-kind="players"] input').placeholder = cat.onyx ? 'Add someone online, by character…' : PICK_HINT.players;
 
     $('#stats').innerHTML = [
       ['', doors.length, 'doors'], ['rose', locked, 'locked now'],
@@ -432,8 +436,8 @@
     const out = [];
     const cat = (ed.data.catalogue || {});
     const labelOf = (list, name) => (arr(list).find((x) => x.name === name) || {}).label || name;
-    for (const j of arr(a.jobs)) out.push(`<span class="pill m">${ICON('i-shield')}${esc(labelOf(cat.jobs, j.name))}${j.grade ? ' ' + j.grade + '+' : ''}${j.duty ? ' · duty' : ''}</span>`);
-    for (const g of arr(a.gangs)) out.push(`<span class="pill v">${ICON('i-groups')}${esc(labelOf(cat.gangs, g.name))}${g.grade ? ' ' + g.grade + '+' : ''}</span>`);
+    for (const j of arr(a.jobs)) out.push(`<span class="pill m">${ICON('i-shield')}${esc(labelOf(cat.jobs, j.name))}${j.grade ? ' · ' + esc(gradeName('jobs', j.name, j.grade)) : ''}${j.duty ? ' · duty' : ''}</span>`);
+    for (const g of arr(a.gangs)) out.push(`<span class="pill v">${ICON('i-groups')}${esc(labelOf(cat.gangs, g.name))}${g.grade ? ' · ' + esc(gradeName('gangs', g.name, g.grade)) : ''}</span>`);
     for (const it of arr(a.items)) out.push(`<span class="pill a">${ICON('i-key')}${esc(labelOf(cat.items, it.name))}</span>`);
     const people = arr(a.players).length;
     if (people) out.push(`<span class="pill">${people} player${people > 1 ? 's' : ''}</span>`);
@@ -1214,9 +1218,24 @@
     return (list.find((x) => x.name === name) || {}).label || name;
   }
 
+  // The grades of a job or gang, lowest first; [] when nobody told us.
+  function gradesOf(kind, name) {
+    const e = arr((ed.data.catalogue || {})[kind]).find((x) => x.name === name);
+    return arr(e && e.grades);
+  }
+
+  // "Sergeant and up". Without names: "2+".
+  function gradeName(kind, name, n) {
+    const grades = gradesOf(kind, name);
+    if (grades.length && n <= +grades[0].level) return 'Any grade';
+    const g = grades.find((x) => +x.level === n);
+    if (!g || !g.label) return `${n}+`;
+    return g === grades[grades.length - 1] ? g.label : `${g.label} and up`;
+  }
+
   function paintTokens() {
     const a = ed.draft.access;
-    const grade = (kind, i, n) => `<span class="grade"><button data-grade="${kind}:${i}:-1">−</button>${n}+<button data-grade="${kind}:${i}:1">+</button></span>`;
+    const grade = (kind, i, n) => `<span class="grade"><button data-grade="${kind}:${i}:-1">−</button>${esc(gradeName(kind, a[kind][i].name, n))}<button data-grade="${kind}:${i}:1">+</button></span>`;
     const rm = (kind, i) => `<button class="rm" data-rm="${kind}:${i}">${ICON('i-x')}</button>`;
     $('#acc-jobs').innerHTML = a.jobs.map((j, i) => `<span class="token">${esc(catLabel('jobs', j.name))}${grade('jobs', i, j.grade | 0)}<button class="duty ${j.duty ? 'on' : ''}" data-duty="${i}">DUTY</button>${rm('jobs', i)}</span>`).join('');
     $('#acc-gangs').innerHTML = a.gangs.map((g, i) => `<span class="token">${esc(catLabel('gangs', g.name))}${grade('gangs', i, g.grade | 0)}${rm('gangs', i)}</span>`).join('');
@@ -1489,7 +1508,7 @@
       const du = e.target.closest('[data-duty]');
       const a = ed.draft.access;
       if (rm) { const [k, i] = rm.dataset.rm.split(':'); a[k].splice(+i, 1); Sound.play('tick'); }
-      else if (gr) { const [k, i, s] = gr.dataset.grade.split(':'); const t = a[k][+i]; t.grade = clamp((t.grade | 0) + +s, 0, 99); Sound.play('tick'); }
+      else if (gr) { const [k, i, s] = gr.dataset.grade.split(':'); const t = a[k][+i], g = gradesOf(k, t.name); t.grade = clamp((t.grade | 0) + +s, 0, g.length ? +g[g.length - 1].level : 99); Sound.play('tick'); }
       else if (du) { const t = a.jobs[+du.dataset.duty]; t.duty = !t.duty; Sound.play('beep'); }
       else return;
       paintTokens();
@@ -1658,21 +1677,26 @@
       pos: { x: 0, y: 0, z: 0 }, parts: [{ hash: (id * 0x9e3779b1 >>> 0).toString(16).padStart(8, '0') + 'a1b2c3d4', x: 0, y: 0, z: 0 }],
       access: Object.assign({ everyone: false, jobs: [], gangs: [], items: [], players: [], aces: [], passcode: null }, access), ...extra,
     });
+    const ranks = (...names) => names.map((label, level) => ({ level, label }));
     const data = {
-      policy: true, rules: 37, max_rules: 256, groups: ['bank', 'clinic', 'diner', 'mrpd', 'studio'],
+      policy: true, rules: 37, max_rules: 256, groups: ['bank', 'clinic', 'diner', 'docks', 'mrpd'],
       online: [{ ref: 'online:1', name: 'Mara Quinn' }, { ref: 'online:2', name: 'Officer Vale' }, { ref: 'online:3', name: 'Sgt. Reyes' }],
-      catalogue: { xel: true,
-        jobs: [{ name: 'police', label: 'Police' }, { name: 'ambulance', label: 'EMS' }, { name: 'mechanic', label: 'Mechanic' }, { name: 'banker', label: 'Bank' }],
-        gangs: [{ name: 'vipers', label: 'Vipers' }, { name: 'saints', label: 'Saints' }],
+      catalogue: { onyx: true, items_from: 'inventory',
+        jobs: [
+          { name: 'police', label: 'Police', grades: ranks('Recruit', 'Officer', 'Sergeant', 'Lieutenant', 'Chief') },
+          { name: 'ambulance', label: 'EMS', grades: ranks('Trainee', 'Medic', 'Doctor', 'Chief') },
+          { name: 'mechanic', label: 'Mechanic', grades: ranks('Trainee', 'Mechanic', 'Boss') },
+          { name: 'banker', label: 'Bank', grades: ranks('Teller', 'Clerk', 'Manager') }],
+        gangs: [{ name: 'vipers', label: 'Vipers', grades: ranks('Runner', 'Member', 'Boss') }, { name: 'kings', label: 'Kings', grades: ranks('Runner', 'Member', 'Boss') }],
         items: [{ name: 'keycard', label: 'Keycard' }, { name: 'lockpick', label: 'Lockpick' }, { name: 'vault_key', label: 'Vault key' }] },
       doors: [
         D(1, 'Front Desk', 'mrpd', false, { jobs: [job('police', 0, false)] }),
-        D(2, 'Armory', 'mrpd', true, { jobs: [job('police', 3, true)] }, { auto_lock: 30 }),
+        D(2, 'Armory', 'mrpd', true, { jobs: [job('police', 2, true)] }, { auto_lock: 30 }),
         D(3, 'Cells', 'mrpd', true, { jobs: [job('police', 1, true)] }, { parts: [{ hash: '6812ab5a722ab8ad', x: 0, y: 0, z: 0 }, { hash: '6812ab5a722ab8ae', x: 0, y: 0, z: 0 }] }),
         D(4, 'Vault', 'bank', true, { jobs: [job('banker', 2, false)], items: [{ name: 'vault_key' }] }, { pick: true, pick_level: 'hard', alert: true }),
         D(5, 'Records Room', 'mrpd', true, { passcode: '1234', jobs: [job('police', 2, false)] }),
         D(6, 'Clinic Storage', 'clinic', false, { jobs: [job('ambulance', 0, true)], items: [{ name: 'keycard' }] }, { auto_lock: 10 }),
-        D(7, 'Studio', 'studio', true, { players: [{ ref: 'p1', name: 'Mara Quinn' }], passcode: '0420' }),
+        D(7, 'Warehouse', 'docks', true, { jobs: [job('mechanic', 2, false), job('police', 2, true)], gangs: [{ name: 'vipers', grade: 1 }], items: [{ name: 'keycard' }], players: [{ ref: 'p1', name: 'Mara Quinn' }] }),
         D(8, 'Back Lot Gate', 'mrpd', true, { jobs: [job('police', 0, false)], gangs: [] }, { swing: true }),
         D(9, 'Garage Door', '', false, { everyone: true }, { hold: 'open' }),
         D(10, 'Diner Front', 'diner', false, { jobs: [job('mechanic', 0, false)] }, { hold: 'unlocked', auto_lock: 60 }),
@@ -1697,7 +1721,7 @@
       }
       if (mode === 'editor' || mode === 'all' || mode === '1') window.postMessage({ type: 'editor', data, status: 'open' }, '*');
       if (mode === 'hold') { icons(); window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => openDrawer(data.doors[8]), 300); }
-      if (mode === 'drawer') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => openDrawer(data.doors[3]), 300); }
+      if (mode === 'drawer') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => openDrawer(data.doors[6]), 300); }
       if (mode === 'scan') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => { setView('scan'); doScan().then(() => { toggleSel('a4c09f11e0b2d377'); toggleSel('1b77e0c9d2aa0f45'); }); }, 300); }
       if (mode === 'groups' || mode === 'logs') { window.postMessage({ type: 'editor', data, status: 'open' }, '*'); setTimeout(() => setView(mode), 300); }
       if (mode === 'finder' || mode === 'finderdoor') {

@@ -86,7 +86,7 @@ From the real page, with demo data. In the game, the game is behind it.
   With Phantom Inventory, using a keycard or lockpick from the
   inventory or a hotkey works on the door you stand at. With both,
   they share XEL's items. `items_from` in the config picks one
-- **XEL** for jobs and gangs. Without XEL the doorlock
+- **Onyx** or **XEL** for jobs and gangs. Without them the doorlock
   still works with players, aces, passcodes and admins
 - For the radar scan: a FasterMP build with `world.doors`.
   On an older build: stand at the door, press F9, type
@@ -147,8 +147,9 @@ and once a second at most.
    save.
 
 Who can open the editor: server admins, anyone the server's
-`permissions.txt` allows `phantomdoorlock.admin`, and with XEL,
-staff whose group has `command.doorlock`.
+`permissions.txt` allows `phantomdoorlock.admin`, with XEL
+staff whose group has `command.doorlock`, and with Onyx its
+staff from admin up.
 
 ## Commands
 
@@ -166,6 +167,45 @@ doorlock                     in the server console: list doors
 `#12`). `/doorhold` works for editors, and for anyone with
 access to every door it covers, so a shop owner can open up in
 the morning without an admin.
+
+## With Onyx
+
+On a server with [Onyx](https://github.com/BlackPhantomm/Onyx)
+0.12.0 or later this works by itself, whichever starts first:
+
+- **Jobs, duty and gangs** are Onyx's. The editor lists them, with
+  the grades by name: "Police · Sergeant and up"
+- **Players** you add to a door are the character they play now.
+  Their other characters don't get in. Players added before that,
+  by account, still do
+- **Lockpick alerts** go to those on duty in the jobs in `alert_jobs`
+- **Onyx's staff** from admin up open the editor, the radar and the
+  entity finder included, with `/doorlock`
+  or from the admin menu (F10, World). Another rank, or none:
+  `staff` in the config
+- **Onyx's log** has door edits, holds, lockdowns, lockpicks and
+  code lockouts. Every lock and unlock stays in Activity
+
+With XEL there too, XEL's jobs and gangs count. `onyx.on = false`
+in the config ignores Onyx.
+
+### For other scripts
+
+Server scripts can use these with `call("phantomdoorlock", ...)`.
+What can't be done gives `nil` and why.
+
+| Call | Gives |
+|---|---|
+| `"GetDoors"` | A list of `{ id, name, group, locked, held, x, y, z }` |
+| `"GetDoor", id` | One of them |
+| `"IsDoorLocked", id` | true or false |
+| `"CanOpenDoor", source, id` | Has this player access? Codes and lockpicks don't count |
+| `"SetDoorLocked", id, locked, source?` | true |
+| `"SetGroupLocked", group, locked, source?` | How many doors changed |
+
+The last two need Onyx, and the owner's yes in the server console:
+`onyx allow my_shop doors`. `source` is who did it, for the log.
+A held door gives `nil, "held"`.
 
 ## Other Phantom scripts
 
@@ -185,7 +225,7 @@ a yes or no for each:
 `phantomdoorlock/config.luau`: keys (`use_key`, `pick_key`), how
 far icons show, passcode tries and lockout, lockpick item,
 break chance, cooldown, difficulty, which jobs get lockpick
-alerts, whose items count (`items_from`), the items Phantom
+alerts, what comes from Onyx (`onyx`), whose items count (`items_from`), the items Phantom
 Doorlock adds (`lockpick`, `keycard`; one that is there already
 stays as it is), log size, and every text players read.
 
@@ -212,10 +252,11 @@ stays as it is), log size, and every text players read.
 
 ## Honest status
 
-v1.4.1. The server side was tested against a real FasterMP server
+v1.5.0. The server side was tested against a real FasterMP server
 (its `main` of 2026-12-22) with XEL 1.1.0, Phantom Inventory, both and scripted players (access, passcodes, lockouts,
 auto-lock, groups, lockpicks, bad input, restarts, held doors,
-the entity finder's server side). The whole UI was driven in a browser,
+the entity finder's server side), and with Onyx 0.12.0 (jobs, duty,
+gangs, characters, staff, its log, alerts, other scripts). The whole UI was driven in a browser,
 moving windows included. Not yet checked in the game itself:
 the radar scan (`world.doors` is new in FasterMP), the entity
 finder's game side (objects, ATMs, pumps and aim mode), the icon

@@ -9,9 +9,10 @@
 -- doors, gates) that always lock together.
 --
 -- Access: everyone, server admins, permissions.txt aces, chosen
--- players, items (keycards) from Phantom Inventory or XEL, and with XEL
--- running: jobs (with a lowest grade and optionally on duty only) and gangs. Passcodes
--- and lockpicks are other ways in for people without access.
+-- players, items (keycards) from Phantom Inventory or XEL, and with Onyx
+-- (with_onyx.luau) or XEL running: jobs (with a lowest grade and optionally
+-- on duty only) and gangs. XEL's count when both run. Passcodes and
+-- lockpicks are other ways in for people without access.
 --
 -- Player keys are kept on the server only: clients, the editor
 -- included, only ever see names and opaque refs.
@@ -93,7 +94,8 @@ end
 --   hold  ("open" or "unlocked": kept that way until switched off; nil: normal),
 --   pick, pick_level, alert,
 --   access = { everyone, jobs = {{name, grade, duty}}, gangs = {{name, grade}},
---              items = {{name}}, players = {{ref, key, name}}, aces = {..}, passcode },
+--              items = {{name}}, players = {{ref, key or char, name}}, aces = {..}, passcode },
+--              (key: an account. char: a character of Onyx, by its number)
 --   made_by, made_at,
 --   locked  (live, not saved: a restart puts start_locked back)
 -- }
@@ -138,6 +140,9 @@ end
 ----------------------------------------------------------------------
 
 local policy_error = nil
+-- Why doors can't lock on this server, for as long as that is so:
+-- "old_build", "empty_world" or nil.
+local problem = nil
 
 local function policy(fn, hash, value)
     if not (SixM and SixM[fn]) then
@@ -147,6 +152,7 @@ local function policy(fn, hash, value)
             return true
         end
         policy_error = say("old_build")
+        problem = "old_build"
         return false
     end
     local ok, err = pcall(SixM[fn], hash, value)
@@ -154,11 +160,13 @@ local function policy(fn, hash, value)
         local e = tostring(err)
         if e:find("empty_world") then
             policy_error = say("not_empty_world")
+            problem = "empty_world"
         else
             policy_error = e
         end
         return false
     end
+    problem = nil
     return true
 end
 
@@ -289,18 +297,41 @@ local function is_editor(source)
         local ok, yes = pcall(p.can, p, cfg.xel_admin_permission)
         if ok and yes then return true end
     end
-    return false
+    return Ox.staff(source)
 end
 
--- `items`: what they carry, when many doors are asked about at once.
-local function has_access(source, d, items)
+-- What doors ask about a player, each looked up once and only when a door
+-- needs it. Give the same one along when many doors are asked about at once.
+local function facts(source)
+    return setmetatable({}, { __index = function(self, what)
+        local v
+        if what == "items" then v = carried(source)
+        elseif what == "job" then v = Ox.job(source)
+        elseif what == "gang" then v = Ox.gang(source)
+        elseif what == "character" then v = Ox.character(source) end
+        rawset(self, what, v or false)
+        return v or false
+    end })
+end
+
+-- Whether a job or gang (`has`) is the one a door wants (`want`).
+local function fits(has, want)
+    return has and has.name == want.name
+        and (has.grade and has.grade.level or 0) >= (want.grade or 0)
+        and (not want.duty or has.onDuty == true)
+end
+
+local function has_access(source, d, known)
     local a = d.access or {}
     if a.everyone then return true end
     if cfg.admins_open_all ~= false and is_admin(source) then return true end
+    known = known or facts(source)
     local rec = player(source)
-    if rec and rec.key then
-        for _, e in ipairs(a.players or {}) do
-            if e.key == rec.key then return true end
+    for _, e in ipairs(rec and a.players or {}) do
+        if e.char then
+            if known.character and known.character.id == e.char then return true end
+        elseif rec.key and e.key == rec.key then
+            return true
         end
     end
     for _, object in ipairs(a.aces or {}) do
@@ -321,12 +352,16 @@ local function has_access(source, d, items)
                 return true
             end
         end
-    end
-    if a.items and #a.items > 0 then
-        items = items or carried(source)
-        for _, it in ipairs(a.items) do
-            if (items[it.name] or 0) > 0 then return true end
+    elseif not xel() then
+        for _, j in ipairs(a.jobs or {}) do
+            if fits(known.job, j) then return true end
         end
+        for _, g in ipairs(a.gangs or {}) do
+            if fits(known.gang, g) then return true end
+        end
+    end
+    for _, it in ipairs(a.items or {}) do
+        if known.items and (known.items[it.name] or 0) > 0 then return true end
     end
     return false
 end
@@ -392,9 +427,9 @@ local function push_access(source)
     local rec = player(source)
     if not rec then return end
     local mine, sig = {}, {}
-    local items = carried(source)
+    local known = facts(source)
     for _, d in ipairs(doors) do
-        if has_access(source, d, items) then
+        if has_access(source, d, known) then
             mine[#mine + 1] = d.id
             sig[#sig + 1] = tostring(d.id)
         end
@@ -427,15 +462,33 @@ local function name_of(source)
     if source == 0 then return "Console" end
     local p = xel_player(source)
     if p and p.fullname then return p.fullname end
+    local c = Ox.character(source)
+    if c and c.name then return c.name end
     local rec = player(source)
     return rec and rec.name or ("#" .. tostring(source))
 end
 
-local function add_log(source, d, action, how)
+-- What goes in Onyx's log too, and how it reads there. Plain locking and
+-- unlocking doesn't: that would bury everything else.
+local TOLD = {
+    ["saved"] = "saved the door %s",
+    ["deleted"] = "deleted the door %s",
+    ["held open"] = "keeps the door %s open",
+    ["held unlocked"] = "keeps the door %s unlocked",
+    ["hold off"] = "let the door %s work normally again",
+    ["code locked out"] = "typed too many wrong codes at the door %s",
+    ["lockpick started"] = "started picking the lock of the door %s",
+}
+
+-- `script`: another script did it, for nobody in particular when source is 0.
+local function add_log(source, d, action, how, script)
     table.insert(logs, 1, {
         t = epoch(), door = d and d.name or "", id = d and d.id or 0,
-        who = name_of(source), action = action, how = how,
+        who = source == 0 and script or name_of(source), action = action, how = how,
     })
+    if d and TOLD[action] then
+        Ox.log(source, string.format(TOLD[action], d.name .. " (#" .. d.id .. ")"))
+    end
     local max = int(cfg.log_size, 10, 5000) or 300
     while #logs > max do table.remove(logs) end
     -- Saved at once (store.set only queues the write): on a restart the
@@ -451,7 +504,7 @@ end
 
 local relock_at = {}
 
-local function set_locked(d, locked, source, how)
+local function set_locked(d, locked, source, how, script)
     -- Nothing locks a held door: switch the hold off first.
     if locked and d.hold then return false end
     d.locked = locked
@@ -462,7 +515,7 @@ local function set_locked(d, locked, source, how)
         relock_at[d.id] = nil
     end
     net.emit(-1, EVENT .. "state", d.id, locked, how)
-    add_log(source, d, locked and "locked" or "unlocked", how)
+    add_log(source, d, locked and "locked" or "unlocked", how, script)
     if policy_error then
         result(source, "error", policy_error, d.id)
         log_console(policy_error)
@@ -598,15 +651,23 @@ local function near_postal(pos)
     return ok and out or ""
 end
 
-local function alert(d)
+local function on_duty(job)
     local x = xel()
-    if not x or not d.alert then return end
+    if not x then return Ox.on_duty(job) end
+    local out = {}
+    for _, p in ipairs(x.getPlayersByJob(job, true)) do
+        if p.source then out[#out + 1] = p.source end
+    end
+    return out
+end
+
+local function alert(d)
+    if not d.alert then return end
+    local message
     for _, job in ipairs(PICK.alert_jobs or {}) do
-        for _, p in ipairs(x.getPlayersByJob(job, true)) do
-            if p.source then
-                net.emit(p.source, EVENT .. "alert",
-                    string.format(PICK.alert_text or "Lockpick at %s", d.name) .. near_postal(d.pos), d.pos)
-            end
+        for _, source in ipairs(on_duty(job)) do
+            message = message or string.format(PICK.alert_text or "Lockpick at %s", d.name) .. near_postal(d.pos)
+            net.emit(source, EVENT .. "alert", message, d.pos)
         end
     end
 end
@@ -700,7 +761,7 @@ local function editor_door(d)
 end
 
 local function catalogue()
-    local out = { jobs = {}, gangs = {}, items = {}, xel = false }
+    local out = { jobs = {}, gangs = {}, items = {}, xel = false, onyx = false }
     local by_label = function(a, b) return tostring(a.label) < tostring(b.label) end
     local from = keeper()
     out.items_from = from
@@ -711,7 +772,12 @@ local function catalogue()
         table.sort(out.items, by_label)
     end
     local x = xel()
-    if not x then return out end
+    if not x then
+        if Ox.running() then
+            out.onyx, out.jobs, out.gangs = true, Ox.jobs(), Ox.gangs()
+        end
+        return out
+    end
     out.xel = true
     for name, j in pairs(x.shared.jobs or {}) do
         local grades = {}
@@ -745,7 +811,10 @@ local function editor_payload()
     for _, d in ipairs(doors) do list[#list + 1] = editor_door(d) end
     local online = {}
     for _, p in ipairs(players() or {}) do
-        online[#online + 1] = { ref = "online:" .. p.id, name = name_of(p.id) }
+        -- Somebody picking a character is nobody yet.
+        if Ox.character(p.id) ~= false then
+            online[#online + 1] = { ref = "online:" .. p.id, name = name_of(p.id) }
+        end
     end
     local groups, seen = {}, {}
     for _, d in ipairs(doors) do
@@ -758,7 +827,7 @@ local function editor_payload()
     return {
         doors = list, online = online, groups = groups, catalogue = catalogue(),
         rules = rule_count(), max_rules = MAX_RULES, levels = { "easy", "normal", "hard" },
-        policy = (SixM and SixM.SetDoorLocked) and true or false,
+        policy = (SixM and SixM.SetDoorLocked) and problem == nil,
     }
 end
 
@@ -812,6 +881,7 @@ local function clean_door(source, data)
 
     local a = type(data.access) == "table" and data.access or {}
     local known = known_players()
+    local choosing
     local access = {
         everyone = a.everyone == true,
         jobs = list_of(a.jobs, 24, function(j)
@@ -832,13 +902,23 @@ local function clean_door(source, data)
             local online = int(e.ref:match("^online:(%d+)$"), 1)
             if online then
                 local rec = player(online)
-                if not rec or not rec.key then return nil end
+                if not rec then return nil end
+                -- With Onyx it is who they play, not everything on their account.
+                local c = Ox.character(online)
+                if c == false then
+                    choosing = name_of(online)
+                    return nil
+                elseif c then
+                    return { ref = ref(), char = c.id, name = c.name }
+                end
+                if not rec.key then return nil end
                 return { ref = ref(), key = rec.key, name = name_of(online) }
             end
             local was = known[e.ref]
-            return was and { ref = was.ref, key = was.key, name = was.name } or nil
+            return was and { ref = was.ref, key = was.key, char = was.char, name = was.name } or nil
         end),
     }
+    if choosing then return nil, choosing .. " is picking a character right now." end
     if data.access and a.passcode ~= nil and a.passcode ~= "" then
         local code = tostring(a.passcode)
         if not code:match("^%d+$") or #code < 3 or #code > 8 then
@@ -989,13 +1069,17 @@ function editor_actions.set(source, id, locked)
     editor_reply(source, true, (locked and say("locked") or say("unlocked")) .. " · " .. d.name)
 end
 
-local function set_group(source, group, locked)
+local function set_group(source, group, locked, how, script)
     local n = 0
     for _, d in ipairs(doors) do
         if d.group == group and d.locked ~= locked and not (locked and d.hold) then
-            set_locked(d, locked, source, "group")
+            set_locked(d, locked, source, how or "group", script)
             n += 1
         end
+    end
+    if n > 0 then
+        Ox.log(source, (locked and "locked" or "unlocked") .. " the group " .. group .. ": "
+            .. n .. (n == 1 and " door" or " doors") .. (script and (", by the script " .. script) or ""))
     end
     return n
 end
@@ -1287,6 +1371,112 @@ if XEL then
 end
 
 ----------------------------------------------------------------------
+-- Onyx hooks
+----------------------------------------------------------------------
+
+-- These only say "look again": what counts is what Onyx answers.
+on("onyx:ready", push_access_all)
+for _, name in ipairs({ "playerLoaded", "playerReturned", "playerLeft", "choosing", "jobChanged", "gangChanged" }) do
+    on("onyx:" .. name, function(source)
+        source = int(source, 1)
+        if source and player(source) then push_access(source) end
+    end)
+end
+
+----------------------------------------------------------------------
+-- For other scripts
+----------------------------------------------------------------------
+
+local function shown(d)
+    return {
+        id = d.id, name = d.name, group = d.group ~= "" and d.group or nil,
+        locked = d.locked == true, held = d.hold,
+        x = d.pos.x, y = d.pos.y, z = d.pos.z,
+    }
+end
+
+local function find_door(id) return by_id[int(id, 1) or -1] end
+
+provide("GetDoors", function()
+    local out = {}
+    for i, d in ipairs(doors) do out[i] = shown(d) end
+    return out
+end)
+
+provide("GetDoor", function(id)
+    local d = find_door(id)
+    if not d then return nil, "no_such_door" end
+    return shown(d)
+end)
+
+provide("IsDoorLocked", function(id)
+    local d = find_door(id)
+    if not d then return nil, "no_such_door" end
+    return d.locked == true
+end)
+
+-- Whether they have access. A passcode or a lockpick isn't access.
+provide("CanOpenDoor", function(source, id)
+    local d = find_door(id)
+    if not d then return nil, "no_such_door" end
+    source = int(source, 1)
+    if not source or not player(source) then return nil, "no_such_player" end
+    return has_access(source, d)
+end)
+
+-- These two are for scripts the owner allowed: `onyx allow my_shop doors`.
+-- `source`, who did it, is only for the logs.
+local function changer(source)
+    local script = invoking()
+    if not Ox.may(script) then return nil end
+    source = int(source, 1)
+    return script, source and player(source) and source or 0
+end
+
+provide("SetDoorLocked", function(id, locked, source)
+    local script, who = changer(source)
+    if not script then return nil, "not_allowed" end
+    local d = find_door(id)
+    if not d then return nil, "no_such_door" end
+    if type(locked) ~= "boolean" then return nil, "bad_value" end
+    if d.locked == locked then return true end
+    if not set_locked(d, locked, who, "script", script) then return nil, "held" end
+    if problem then return nil, problem end
+    return true
+end)
+
+provide("SetGroupLocked", function(group, locked, source)
+    local script, who = changer(source)
+    if not script then return nil, "not_allowed" end
+    if type(locked) ~= "boolean" then return nil, "bad_value" end
+    group = word(group, 32)
+    local any = false
+    for _, d in ipairs(doors) do any = any or (group ~= nil and d.group == group) end
+    if not any then return nil, "no_such_group" end
+    local n = set_group(who, group, locked, "script", script)
+    if n > 0 and problem then return nil, problem end
+    return n
+end)
+
+-- For Onyx's admin menu.
+provide("GetStatus", function()
+    local locked = 0
+    for _, d in ipairs(doors) do if d.locked then locked += 1 end end
+    return {
+        doors = #doors, locked = locked, unlocked = #doors - locked,
+        used = rule_count(), max = MAX_RULES, problem = problem,
+    }
+end)
+
+provide("OpenEditor", function(source)
+    source = int(source, 1)
+    if not source or not player(source) then return nil, "no_such_player" end
+    if not is_editor(source) then return nil, "not_allowed" end
+    editor_actions.open(source)
+    return true
+end)
+
+----------------------------------------------------------------------
 -- Start, players coming and going
 ----------------------------------------------------------------------
 
@@ -1315,6 +1505,8 @@ on("resource_started", function()
         d.locked = d.start_locked ~= false and not d.hold
         apply(d)
     end
+    -- No door to try it on yet: ask, so the admin menu can say so.
+    if #doors == 0 then policy("IsDoorLocked", "0000000000000001") end
     if #doors > 0 and policy_error then
         log_console(policy_error)
     end
